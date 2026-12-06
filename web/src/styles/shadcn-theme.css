@@ -49,6 +49,11 @@
   --td-text-color-primary: var(--shadcn-foreground);
   --td-text-color-secondary: var(--shadcn-muted-foreground);
   --td-text-color-placeholder: #a1a1aa;
+  /* 表头、描述标签、非激活标签等「次要但需要可读」的文字：对白底 ≥ 7:1 */
+  --nch-text-muted: #52525b;
+  /* 语义色：作为文字时需满足 4.5:1（浅底用深红/深琥珀） */
+  --td-error-color: #c0362c;
+  --td-warning-color: #b45309;
   --td-text-color-anti: var(--shadcn-primary-foreground);
   --td-text-color-brand: var(--shadcn-primary);
   --td-bg-color-page: #fafafa;
@@ -96,6 +101,9 @@
   --td-text-color-primary: var(--shadcn-foreground);
   --td-text-color-secondary: var(--shadcn-muted-foreground);
   --td-text-color-placeholder: #71717a;
+  --nch-text-muted: #d4d4d8;
+  --td-error-color: #f87171;
+  --td-warning-color: #fbbf24;
   --td-text-color-anti: var(--shadcn-primary-foreground);
   --td-bg-color-page: #09090b;
   --td-bg-color-container: var(--shadcn-card);
@@ -165,7 +173,7 @@
   border-radius: 6px;
   font-size: 14px;
   font-weight: 500;
-  color: var(--shadcn-muted-foreground);
+  color: var(--nch-text-muted);
   transition: color 0.15s, background 0.15s;
 }
 .dashboard-tabs .t-tabs__nav-item:hover { color: var(--shadcn-foreground); }

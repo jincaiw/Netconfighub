@@ -45,10 +45,51 @@ const tablePagination = computed(() => ({
   pageSizeOptions: [10, 20, 50],
 }))
 
+// 审计动作与目标类型在接口里是英文标识，面向管理员展示时统一映射为中文，
+// 未收录的值原样显示，悬停可查看原始标识。
+const actionLabelMap: Record<string, string> = {
+  create: '创建',
+  update: '更新',
+  delete: '删除',
+  enable: '启用',
+  disable: '禁用',
+  trigger_backup: '触发备份',
+  backup_failed: '备份失败',
+  change_password: '修改密码',
+  login: '登录',
+  logout: '退出登录',
+  sftp_account_create: '创建 SFTP 账号',
+  sftp_account_reset: '重置 SFTP 口令',
+  sftp_account_revoke: '撤销 SFTP 账号',
+  sftp_upload_retry: '重试 SFTP 上传',
+}
+
+const targetTypeLabelMap: Record<string, string> = {
+  device: '设备',
+  group: '分组',
+  baseline: '基线',
+  admin: '管理员',
+  token: '接口令牌',
+  hook: '通知钩子',
+  config: '系统配置',
+  alert: '告警',
+  sftp_upload: 'SFTP 上传',
+}
+
 const columns: PrimaryTableCol<AuditLog>[] = [
   { title: '用户', colKey: 'username', width: 120 },
-  { title: '操作', colKey: 'action', width: 140 },
-  { title: '目标类型', colKey: 'target_type', width: 100 },
+  {
+    title: '操作',
+    colKey: 'action',
+    width: 150,
+    cell: (_h, { row }) => actionLabelMap[row.action] || row.action,
+  },
+  {
+    title: '目标类型',
+    colKey: 'target_type',
+    width: 110,
+    cell: (_h, { row }) => targetTypeLabelMap[row.target_type] || row.target_type,
+  },
   { title: '目标 ID', colKey: 'target_id', width: 90 },
   { title: '详情', colKey: 'detail', ellipsis: true },
   { title: '客户端 IP', colKey: 'client_ip', width: 130 },

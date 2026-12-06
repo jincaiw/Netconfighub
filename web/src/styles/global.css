@@ -79,6 +79,48 @@ a {
   font-size: 13px;
 }
 
+/* 可读性：表头与描述标签不再使用占位色（浅色下仅 2.5:1），统一改用 muted 文本色 */
+.t-table__th-cell-inner,
+.t-table__th-cell-inner .t-table__ellipsis,
+thead .t-table__ellipsis {
+  color: var(--nch-text-muted) !important;
+}
+.t-descriptions__label {
+  color: var(--nch-text-muted) !important;
+}
+/* Tooltip（含表格省略提示）两套主题下都是深底，文字固定浅色；
+   深色主题下 --td-text-color-anti 会翻成深色，导致提示不可见。 */
+.t-tooltip .t-popup__content,
+.t-tooltip__content {
+  color: #fafafa !important;
+}
+
+/* 语义浅底标签：文字色加深/提亮以满足 4.5:1 */
+.t-tag--success.t-tag--light {
+  color: #166534;
+}
+.t-tag--warning.t-tag--light {
+  color: #92400e;
+}
+.t-tag--danger.t-tag--light {
+  color: #b91c1c;
+}
+:root[theme-mode='dark'] .t-tag--success.t-tag--light {
+  color: #4ade80;
+}
+:root[theme-mode='dark'] .t-tag--warning.t-tag--light {
+  color: #fbbf24;
+}
+:root[theme-mode='dark'] .t-tag--danger.t-tag--light {
+  color: #fca5a5;
+}
+
+/* 未读角标：白字 + 深红底，浅色/深色下都满足 4.5:1 */
+.t-badge--circle {
+  background-color: #dc2626 !important;
+  color: #ffffff !important;
+}
+
 /* API 时间统一展示为 YYYY-MM-DD HH:mm:ss，避免单元格内折行 */
 .datetime-cell {
   white-space: nowrap;
@@ -106,6 +148,14 @@ a {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* 分段按钮（本周/本月）未选中项：与浅灰底对比度需 ≥ 4.5:1 */
+.t-radio-button__label {
+  color: var(--nch-text-muted);
+}
+.t-radio-button.t-is-checked .t-radio-button__label {
+  color: var(--shadcn-foreground);
 }
 
 /* 配置脱敏主开关关闭时子开关整体置灰，但仍保留可见与可发现性 */

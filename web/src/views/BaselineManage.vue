@@ -17,7 +17,9 @@
         :loading="loading"
         :pagination="loading ? undefined : tablePagination"
         @page-change="handleBaselinePageChange"
-      />
+      >
+        <template #empty><AppEmpty title="暂无基线" description="创建基线后，可对设备配置做偏差比对" /></template>
+      </t-table>
     </t-card>
 
     <t-dialog
@@ -122,6 +124,7 @@ import {
   exportDeviations,
 } from '@/api/baseline'
 import { formatDateTime } from '@/utils/datetime'
+import AppEmpty from '@/components/AppEmpty.vue'
 import type { Baseline, Deviation, Device, Group } from '@/types'
 
 const loading = ref(false)

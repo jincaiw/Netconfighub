@@ -92,7 +92,7 @@
         <span v-else>-</span>
       </template>
       <template #empty>
-        <span class="empty-state-text">暂无上传记录，设备尚未上传过配置</span>
+        <AppEmpty title="暂无上传记录" description="设备尚未通过 SFTP 上传过配置" />
       </template>
     </t-table>
 
@@ -136,6 +136,7 @@ import {
 } from '@/api/sftp'
 import type { SftpAccount, SftpStatus, SftpUpload } from '@/types'
 import { formatDateTime } from '@/utils/datetime'
+import AppEmpty from '@/components/AppEmpty.vue'
 
 const props = defineProps<{ deviceId: number }>()
 

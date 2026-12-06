@@ -134,10 +134,10 @@ onBeforeUnmount(() => { observer?.disconnect(); chart?.dispose() })
 .stats-col { display: flex; flex-direction: column; gap: 16px; width: 100%; }
 .stat-card { flex: 1 1 0; display: flex; flex-direction: column; }
 .stat-card :deep(.t-card__header) { padding: 12px 16px 0; }
-.stat-card :deep(.t-card__title) { font-size: 13px; font-weight: 500; color: var(--td-text-color-placeholder); }
+.stat-card :deep(.t-card__title) { font-size: 13px; font-weight: 500; color: var(--nch-text-muted); }
 .stat-card :deep(.t-card__body) { flex: 1; display: flex; flex-direction: column; justify-content: center; gap: 4px; padding: 8px 16px 16px; }
 .stat-value { font-size: 28px; font-weight: 600; color: var(--td-text-color-primary); line-height: 1.2; }
-.stat-foot { display: flex; align-items: center; color: var(--td-text-color-placeholder); font-size: 12px; }
+.stat-foot { display: flex; align-items: center; color: var(--nch-text-muted); font-size: 12px; }
 .stat-foot .trend-tag { margin-left: 6px; }
 .stat-link { align-self: flex-start; padding-left: 0; margin-top: 2px; color: var(--td-brand-color); font-weight: 500; }
 </style>

@@ -80,8 +80,8 @@ function goDetail(id: number): void { router.push(`/devices/${id}`) }
 .dashboard-rank-card :deep(.t-card__body) { padding: 0; margin-top: var(--td-comp-margin-xxl); }
 .dashboard-rank__cell {
   display: inline-flex; width: 24px; height: 24px; border-radius: 50%;
-  color: white; font-size: 14px; background-color: var(--td-gray-color-5);
+  color: var(--nch-text-muted); font-size: 14px; background-color: var(--shadcn-muted);
   align-items: center; justify-content: center; font-weight: 700;
 }
-.dashboard-rank__cell--top { background: var(--td-brand-color); }
+.dashboard-rank__cell--top { background: var(--shadcn-primary); color: var(--shadcn-primary-foreground); }
 </style>
