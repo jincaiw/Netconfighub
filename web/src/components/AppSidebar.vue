@@ -70,7 +70,11 @@ function handleMenuSelect(key: string | number) {
 
 <style scoped>
 .app-menu {
-  width: 100%;
+  /* TDesign 默认菜单宽 232px，高于选择器的规则会盖过 width:100%，导致菜单比侧栏宽 12px、
+     用相同底色盖住侧栏右边框并侵入内容区（顶栏以下竖线"消失"）。必须强制为侧栏宽度。 */
+  width: 100% !important;
+  max-width: 100%;
+  box-sizing: border-box;
   /* 占据 logo 行与用户卡之间的剩余空间，内容超出时自身滚动 */
   flex: 1 1 0;
   min-height: 0;
