@@ -72,8 +72,8 @@
         <t-form-item label="用户名" name="username">
           <t-input v-model="newDevice.username" placeholder="请输入用户名" />
         </t-form-item>
-        <t-form-item label="密码">
-          <t-input v-model="newDevice.password" type="password" placeholder="请输入密码" />
+        <t-form-item label="密码" name="password">
+          <t-input v-model="newDevice.password" type="password" placeholder="请输入密码（与 SSH 私钥至少填一项）" />
         </t-form-item>
         <t-form-item label="SSH 私钥">
           <t-textarea v-model="newDevice.ssh_key" :autosize="{ minRows: 3 }" placeholder="可选，粘贴 SSH 私钥" />
@@ -177,7 +177,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, computed, onMounted } from 'vue'
+import { ref, reactive, computed, onMounted, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import {
   DialogPlugin,
@@ -313,6 +313,36 @@ const createRules: FormRules = {
   protocol: [{ required: true, message: '请选择连接协议', trigger: 'change' }],
   port: [{ required: true, message: '请输入端口', trigger: 'blur' }],
   username: [{ required: true, message: '请输入用户名', trigger: 'blur' }],
+  // 拉取模式下“密码或 SSH 私钥”至少填一项；SFTP 推送设备由设备主动上传，不需要拉取凭据。
+  password: [
+    {
+      validator: () => {
+        if (newDevice.collection_mode === 'sftp_push') return true
+        if (newDevice.password || newDevice.ssh_key) return true
+        return { result: false, message: '请输入密码或 SSH 私钥（拉取模式至少需要其一）', type: 'error' as const }
+      },
+      trigger: 'blur',
+    },
+  ],
+}
+
+// “密码或 SSH 私钥至少其一”由两个字段共同决定：补填私钥或切换为 SFTP 推送后，
+// 立即清掉密码行上已经过期的错误提示，避免用户以为仍未满足条件。
+watch(
+  () => [newDevice.ssh_key, newDevice.collection_mode],
+  () => {
+    if (!showCreateModal.value) return
+    const satisfied = newDevice.collection_mode === 'sftp_push' || !!newDevice.password || !!newDevice.ssh_key
+    if (satisfied) {
+      createFormRef.value?.clearValidate(['password'])
+    }
+  },
+)
+
+function extractErrorMessage(err: unknown, fallback: string): string {
+  const e = err as { response?: { data?: { message?: unknown } } } | null | undefined
+  const msg = e?.response?.data?.message
+  return typeof msg === 'string' && msg.trim() ? msg : fallback
 }
 
 const vendorLabelMap: Record<string, string> = {
@@ -400,8 +430,12 @@ async function handleTriggerBackup(deviceId: number) {
   try {
     await triggerDeviceBackup(deviceId)
     MessagePlugin.success('备份任务已触发')
-  } catch {
-    MessagePlugin.error('备份任务触发失败')
+    // 任务入队后该行状态会立刻变化；稍后刷新一次，避免列表仍显示“未备份”。
+    window.setTimeout(() => {
+      fetchDevices()
+    }, 1000)
+  } catch (err) {
+    MessagePlugin.error(extractErrorMessage(err, '备份任务触发失败'))
   }
 }
 
@@ -473,8 +507,8 @@ async function handleUpdate() {
     MessagePlugin.success('设备更新成功')
     showEditModal.value = false
     fetchDevices()
-  } catch {
-    MessagePlugin.error('设备更新失败')
+  } catch (err) {
+    MessagePlugin.error(extractErrorMessage(err, '设备更新失败'))
   } finally {
     updating.value = false
   }
@@ -491,8 +525,8 @@ async function handleCreate() {
     showCreateModal.value = false
     resetNewDevice()
     fetchDevices()
-  } catch {
-    MessagePlugin.error('设备添加失败')
+  } catch (err) {
+    MessagePlugin.error(extractErrorMessage(err, '设备添加失败'))
   } finally {
     creating.value = false
   }

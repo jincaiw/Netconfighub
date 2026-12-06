@@ -63,6 +63,10 @@ func (s *deviceServiceImpl) Create(ctx context.Context, device *model.Device) (*
 	if err := normalizeCollectionMode(device); err != nil {
 		return nil, err
 	}
+	// 拉取模式必须有可用凭据；SFTP 推送设备由设备主动上传，平台不需要拉取凭据。
+	if device.IsPullable() && device.Password == "" && device.SSHKey == "" {
+		return nil, fmt.Errorf("拉取模式需要提供密码或 SSH 私钥")
+	}
 	if device.Port < 1 || device.Port > 65535 {
 		return nil, fmt.Errorf("无效的端口号，范围: 1-65535")
 	}

@@ -45,9 +45,13 @@ import { ref, reactive, computed, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { Button, Space, Tag, DialogPlugin, MessagePlugin, type PrimaryTableCol } from 'tdesign-vue-next'
 import { getAlerts, markAlertAsRead, markAllAlertsAsRead, deleteAlert } from '@/api/alert'
+import { useAlertSummary } from '@/composables/useAlertSummary'
+import { formatDateTime } from '@/utils/datetime'
 import type { Alert } from '@/types'
 
 const router = useRouter()
+// 顶栏铃铛的未读角标与列表共用同一份状态；本页变更后刷新它，避免角标滞后到下一次轮询。
+const { refresh: refreshAlertSummary } = useAlertSummary()
 
 const loading = ref(false)
 const loadError = ref(false)
@@ -126,7 +130,13 @@ const columns: PrimaryTableCol<Alert>[] = [
   { title: '设备', colKey: 'device_name', width: 120 },
   { title: '标题', colKey: 'title', ellipsis: true },
   { title: '消息', colKey: 'message', ellipsis: true },
-  { title: '时间', colKey: 'created_at', width: 160 },
+  {
+    title: '时间',
+    colKey: 'created_at',
+    width: 180,
+    cell: (h, { row }) =>
+      h('span', { class: 'datetime-cell', title: row.created_at ?? '' }, formatDateTime(row.created_at)),
+  },
   {
     title: '操作',
     colKey: 'actions',
@@ -209,6 +219,7 @@ async function handleMarkRead(alert: Alert) {
   try {
     await markAlertAsRead(alert.id)
     alert.is_read = true
+    void refreshAlertSummary()
     MessagePlugin.success('已标记为已读')
   } catch {
     MessagePlugin.error('标记已读失败')
@@ -221,6 +232,7 @@ async function handleMarkAllRead() {
     alerts.value.forEach((a) => {
       a.is_read = true
     })
+    void refreshAlertSummary()
     MessagePlugin.success('已全部标记为已读')
   } catch {
     MessagePlugin.error('标记全部已读失败')
@@ -239,6 +251,7 @@ function handleDelete(alert: Alert) {
         await deleteAlert(alert.id)
         MessagePlugin.success('告警已删除')
         fetchAlerts()
+        void refreshAlertSummary()
       } catch {
         MessagePlugin.error('删除告警失败')
       }

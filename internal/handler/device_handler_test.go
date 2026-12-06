@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -631,6 +632,113 @@ func TestTriggerBackup(t *testing.T) {
 	data, _ := resp["data"].(map[string]interface{})
 	if data["message"] != "备份任务已提交" {
 		t.Fatalf("期望 message=备份任务已提交，实际 %v", data["message"])
+	}
+}
+
+// 拉取设备可以只提供 SSH 私钥：密码不再是无条件必填。
+func TestCreateDeviceWithSSHKeyOnly(t *testing.T) {
+	_, engine, token := setupDeviceTestEnv(t)
+
+	body, _ := json.Marshal(map[string]interface{}{
+		"name":     "key-only-switch",
+		"ip":       "10.0.9.1",
+		"vendor":   "cisco",
+		"model":    "ios",
+		"protocol": "ssh",
+		"port":     22,
+		"username": "admin",
+		"ssh_key":  "-----BEGIN OPENSSH PRIVATE KEY-----\ntest\n-----END OPENSSH PRIVATE KEY-----",
+	})
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/devices", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+token)
+	w := httptest.NewRecorder()
+	engine.ServeHTTP(w, req)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("期望状态码 200，实际 %d，响应: %s", w.Code, w.Body.String())
+	}
+
+	var resp map[string]interface{}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("解析响应失败: %v", err)
+	}
+	if resp["code"] != float64(0) {
+		t.Fatalf("期望 code=0，实际 %v", resp["code"])
+	}
+	data, _ := resp["data"].(map[string]interface{})
+	if data["name"] != "key-only-switch" {
+		t.Fatalf("期望 name=key-only-switch，实际 %v", data["name"])
+	}
+	if _, ok := data["ssh_key"]; ok {
+		t.Fatalf("响应不应包含 ssh_key 字段")
+	}
+}
+
+// 拉取设备既没有密码也没有 SSH 私钥时应被拒绝，并给出可读的原因。
+func TestCreateDevicePullWithoutCredentials(t *testing.T) {
+	_, engine, token := setupDeviceTestEnv(t)
+
+	body, _ := json.Marshal(map[string]interface{}{
+		"name":     "no-cred-switch",
+		"ip":       "10.0.9.2",
+		"vendor":   "cisco",
+		"model":    "ios",
+		"protocol": "ssh",
+		"port":     22,
+		"username": "admin",
+	})
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/devices", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+token)
+	w := httptest.NewRecorder()
+	engine.ServeHTTP(w, req)
+
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("期望状态码 400，实际 %d，响应: %s", w.Code, w.Body.String())
+	}
+
+	var resp map[string]interface{}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("解析响应失败: %v", err)
+	}
+	msg, _ := resp["message"].(string)
+	if !strings.Contains(msg, "拉取模式需要提供密码或 SSH 私钥") {
+		t.Fatalf("期望提示拉取模式凭据要求，实际 %q", msg)
+	}
+}
+
+// SFTP 推送设备由设备主动上传，平台不需要拉取凭据，创建时不应要求密码。
+func TestCreateDeviceSFTPPushWithoutCredentials(t *testing.T) {
+	_, engine, token := setupDeviceTestEnv(t)
+
+	body, _ := json.Marshal(map[string]interface{}{
+		"name":            "push-switch",
+		"ip":              "10.0.9.3",
+		"vendor":          "huawei",
+		"model":           "vrp",
+		"protocol":        "ssh",
+		"port":            22,
+		"username":        "admin",
+		"collection_mode": "sftp_push",
+	})
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/devices", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+token)
+	w := httptest.NewRecorder()
+	engine.ServeHTTP(w, req)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("期望状态码 200，实际 %d，响应: %s", w.Code, w.Body.String())
+	}
+
+	var resp map[string]interface{}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("解析响应失败: %v", err)
+	}
+	data, _ := resp["data"].(map[string]interface{})
+	if data["collection_mode"] != "sftp_push" {
+		t.Fatalf("期望 collection_mode=sftp_push，实际 %v", data["collection_mode"])
 	}
 }
 

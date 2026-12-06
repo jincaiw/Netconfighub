@@ -118,6 +118,13 @@
 /* 主按钮改中性（shadcn primary 为近黑/近白） */
 .t-button.t-button--theme-primary {
   --td-brand-color: var(--shadcn-primary);
+}
+
+/* 仅实心（base）主按钮使用反白文字。text/outline/dashed 变体的文字色由 TDesign 的
+   .t-button--variant-* 规则给出（var(--td-brand-color)）；若对所有 theme-primary 按钮统一
+   覆盖为 --shadcn-primary-foreground，浅色主题下会出现白字白底（如告警面板的“全部已读”
+   与“重试”），因此把反白限定在 base 变体上。 */
+.t-button.t-button--theme-primary.t-button--variant-base {
   color: var(--shadcn-primary-foreground);
 }
 

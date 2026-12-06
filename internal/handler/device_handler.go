@@ -13,16 +13,18 @@ import (
 )
 
 type createDeviceRequest struct {
-	Name           string `json:"name" binding:"required"`
-	IP             string `json:"ip"`
-	IPAddress      string `json:"ip_address"`
-	Vendor         string `json:"vendor" binding:"required"`
-	Model          string `json:"model" binding:"required"`
-	Protocol       string `json:"protocol"`
-	ConnProtocol   string `json:"conn_protocol"`
-	Port           int    `json:"port" binding:"required"`
-	Username       string `json:"username" binding:"required"`
-	Password       string `json:"password" binding:"required"`
+	Name         string `json:"name" binding:"required"`
+	IP           string `json:"ip"`
+	IPAddress    string `json:"ip_address"`
+	Vendor       string `json:"vendor" binding:"required"`
+	Model        string `json:"model" binding:"required"`
+	Protocol     string `json:"protocol"`
+	ConnProtocol string `json:"conn_protocol"`
+	Port         int    `json:"port" binding:"required"`
+	Username     string `json:"username" binding:"required"`
+	// 密码不是无条件必填：仅使用 SSH 私钥的拉取设备与 SFTP 推送设备不需要密码，
+	// 拉取模式“密码或 SSH 私钥至少其一”的约束在 deviceService.Create 中校验。
+	Password       string `json:"password"`
 	SSHKey         string `json:"ssh_key"`
 	EnablePassword string `json:"enable_password"`
 	BackupInterval string `json:"backup_interval"`

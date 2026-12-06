@@ -209,3 +209,10 @@ a {
 .main-content .list-error .t-button {
   color: var(--td-error-color-8) !important;
 }
+
+/* TDesign 把表单错误提示（.t-input__extra）绝对定位在控件正下方。弹窗内表单项行距很小，
+   提示会被下一行输入框盖住，只剩红框、看不到原因。仅在出现错误的行留出提示高度，
+   正常态布局保持不变。 */
+.t-form__item:has(.t-form__controls.t-is-error) {
+  margin-bottom: 22px;
+}

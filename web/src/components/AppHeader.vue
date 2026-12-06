@@ -176,7 +176,16 @@ const {
 // 下拉开合状态仅用于 aria-expanded，由 TDesign popup 的可见性回调同步。
 const alertDropdownOpen = ref(false)
 const themeDropdownOpen = ref(false)
-const alertPopupProps = { onVisibleChange: (visible: boolean) => { alertDropdownOpen.value = visible } }
+const alertPopupProps = {
+  onVisibleChange: (visible: boolean) => {
+    alertDropdownOpen.value = visible
+    // 面板打开时重新拉取计数与列表：告警可能在页面停留期间产生，
+    // 否则会出现“角标有未读、面板却显示暂无告警”的不一致。
+    if (visible) {
+      void refresh()
+    }
+  },
+}
 const themePopupProps = { onVisibleChange: (visible: boolean) => { themeDropdownOpen.value = visible } }
 
 const themeOptions: Array<{ label: string; value: ThemeMode }> = [
