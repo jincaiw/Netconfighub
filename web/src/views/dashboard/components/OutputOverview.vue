@@ -127,8 +127,9 @@ onBeforeUnmount(() => { observer?.disconnect(); chart?.dispose() })
 .overview-wrap :deep(.t-row) { align-items: stretch; }
 .overview-wrap :deep(.t-col) { display: flex; }
 .ov-card { flex: 1; height: auto; }
-.ov-card :deep(.t-card__header) { padding: 0 0 12px; }
-.ov-card :deep(.t-card__body) { padding-top: 8px; }
+/* 头部保留与全站卡片一致的内边距：原先覆盖为 0 会让标题紧贴卡片左上角 */
+.ov-card :deep(.t-card__header) { padding: 20px 24px 0; }
+.ov-card :deep(.t-card__body) { padding-top: 12px; }
 
 /* 右侧两枚等高统计卡，填满与图表卡相同高度 */
 .stats-col { display: flex; flex-direction: column; gap: 16px; width: 100%; }
