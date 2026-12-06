@@ -59,17 +59,17 @@ password: admin
 
 ## Linux 单文件部署
 
-从 GitHub Releases 下载 `v0.1.2` Linux 压缩包，或自行构建：
+从 GitHub Releases 下载 `v0.1.8` Linux 压缩包，或自行构建：
 
 ```bash
-make release-bundle VERSION=v0.1.2
+make release-bundle VERSION=v0.1.8
 ```
 
 运行时只需要可执行文件，Web UI 和默认配置均已包含：
 
 ```bash
-tar -xzf netconfighub-v0.1.2-linux-amd64.tar.gz
-cd netconfighub-v0.1.2-linux-amd64
+tar -xzf netconfighub-v0.1.8-linux-amd64.tar.gz
+cd netconfighub-v0.1.8-linux-amd64
 
 export NCH_ENV=production
 export NCH_DATA_DIR="$PWD/data"
@@ -251,7 +251,7 @@ bash test_api_v2.sh
 构建带版本号的 Linux 发布包：
 
 ```bash
-make release-bundle VERSION=v0.1.2
+make release-bundle VERSION=v0.1.8
 ```
 
 ## 发布
@@ -259,7 +259,7 @@ make release-bundle VERSION=v0.1.2
 当前发布标签：
 
 ```text
-v0.1.2
+v0.1.8
 ```
 
 发布内容和验证记录见 `RELEASE_NOTES.md`。

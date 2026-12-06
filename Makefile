@@ -1,4 +1,4 @@
-VERSION ?= v0.1.7
+VERSION ?= v0.1.8
 
 .PHONY: test lint build-web build-linux release-bundle docker-build verify e2e
 

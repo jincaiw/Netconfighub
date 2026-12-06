@@ -1,5 +1,41 @@
 # Release Notes
 
+## v0.1.8
+
+Device credential validation, alert panel consistency, and button/typography fixes.
+
+### Fixes
+
+- Device creation no longer requires a password unconditionally: pull devices need
+  either a password or an SSH private key, and SFTP push devices need no pull
+  credentials. The UI validates accordingly and surfaces server error messages.
+- The alert panel refreshes its list when opened, so the unread badge and the list
+  can no longer disagree.
+- The alert management time column uses the shared `formatDateTime` formatter, and
+  marking read / marking all read / deleting keeps the header badge in sync.
+- Primary-colour text/outline buttons are no longer white-on-white in the light
+  theme (for example the panel's "全部已读" and "重试").
+- Form validation messages are no longer hidden behind the next input row, and the
+  stale password hint clears as soon as an SSH key is filled in.
+- The device list refreshes by itself after a backup is triggered.
+
+### Verification
+
+```bash
+go vet ./...
+go test ./...
+cd web && npm run build && npx eslint .
+cd web && npx playwright test
+```
+
+Observed results: `go vet` and `go test ./...` pass (3 new handler tests); the
+frontend build and lint pass; Playwright reports 106 passed (6 new regression tests).
+
+### Assets
+
+- `netconfighub-v0.1.8-linux-amd64.tar.gz`
+- `netconfighub-v0.1.8-linux-amd64.tar.gz.sha256`
+
 ## v0.1.2
 
 Production hardening, UI refinement, and reproducible deployment release.
