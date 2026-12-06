@@ -109,6 +109,8 @@ async function handleLogout() {
 }
 
 .sider-user {
+  /* 不参与 flex 收缩：菜单默认 height:100% 会撑高侧栏，压扁 logo 行与用户卡 */
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   gap: 10px;
@@ -125,6 +127,8 @@ async function handleLogout() {
 
 .sider-logo {
   height: 64px;
+  /* 与右侧顶栏同为 64px，且不参与收缩，保证两条底边线对齐 */
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   gap: 10px;

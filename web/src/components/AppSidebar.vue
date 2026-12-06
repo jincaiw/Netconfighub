@@ -71,7 +71,11 @@ function handleMenuSelect(key: string | number) {
 <style scoped>
 .app-menu {
   width: 100%;
-  padding: 14px 10px 60px;
+  /* 占据 logo 行与用户卡之间的剩余空间，内容超出时自身滚动 */
+  flex: 1 1 0;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 14px 10px;
 }
 
 :deep(.t-menu__item) {
