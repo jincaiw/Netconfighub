@@ -1,5 +1,56 @@
 # Release Notes
 
+## v0.1.9
+
+Commercial-grade UI/UX polish across the whole console, plus three layout fixes.
+
+### Highlights
+
+- Unified design system on the shadcn-admin neutral palette: semantic chart colours
+  (success / failure / in-progress), a shared empty-state component, text row actions,
+  and consistent muted text tokens.
+- Dashboard: success/failure trend lines, semantic KPI icon tiles, ranking tables
+  without the always-empty trend column, 2x2 KPI grid on narrow screens.
+- Devices: sectioned two-column add/edit dialog, card list on narrow screens,
+  sticky action column, full timestamps.
+- Alerts: two-line content cell (title + message), plain-text type, text actions.
+- Settings: section title/description beside each card, with container-query stacking.
+- Audit logs: Chinese labels for actions and target types.
+- Accessibility: an automated contrast audit over 8 routes x light/dark themes went
+  from 330 failing text nodes to 0; table headers, description labels, badges, tags and
+  tooltips were corrected.
+
+### Fixes
+
+- Settings page no longer squeezes cards at half-screen widths (about 960px): sections
+  stack by content width and the token table no longer scrolls horizontally.
+- The "backup volume trend" card keeps the standard header padding (its title and date
+  picker no longer sit flush in the top-left corner).
+- The sidebar logo row keeps its 64px height and its bottom border lines up with the
+  header (TDesign menu height:100% used to shrink it to 56px).
+
+### Verification
+
+```bash
+go vet ./...
+go test ./...
+cd web && npm run build && npx eslint src --ext .vue,.ts
+cd web && npx playwright test
+```
+
+Observed results: `go vet` and `go test ./...` pass; the frontend build and lint pass;
+Playwright reports 106 passed on the design branch, and the settings / dashboard /
+layout regression specs (25 + 17 + 22) pass after the fixes. The deployed image was
+additionally exercised with Computer Use (login, dashboard tabs, device CRUD and
+backup trigger, alerts, baselines, audit logs, settings, dark theme, 200% zoom,
+logout) with no defects found.
+
+### Assets
+
+- `netconfighub-v0.1.9-linux-amd64.tar.gz`
+- `netconfighub-v0.1.9-linux-amd64.tar.gz.sha256`
+
+
 ## v0.1.8
 
 Device credential validation, alert panel consistency, and button/typography fixes.
