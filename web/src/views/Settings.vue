@@ -186,9 +186,10 @@ const sanitizeConfig = reactive({
 })
 
 const tokenColumns: PrimaryTableCol<ApiToken>[] = [
-  { title: '名称', colKey: 'name', width: 160 },
-  { title: '创建时间', colKey: 'created_at', width: 180 },
-  { title: '过期时间', colKey: 'expires_at', width: 180 },
+  // 名称列自适应，其余列收窄，保证卡片在 480px 以上不再出现横向滚动
+  { title: '名称', colKey: 'name' },
+  { title: '创建时间', colKey: 'created_at', width: 168 },
+  { title: '过期时间', colKey: 'expires_at', width: 168 },
   {
     title: '操作',
     colKey: 'actions',
@@ -379,8 +380,11 @@ onMounted(() => {
   max-width: 1120px;
 }
 
-/* 分区布局：左侧标题与说明，右侧卡片；窄屏堆叠 */
+/* 分区布局：左侧标题与说明，右侧卡片。
+   用容器查询按「内容区实际宽度」决定是否堆叠：侧栏展开时内容区比视口窄得多，
+   只按视口宽度设断点会在半屏窗口（约 960px）下把卡片挤到 400px。 */
 .settings-sections {
+  container-type: inline-size;
   display: flex;
   flex-direction: column;
   gap: 24px;
@@ -408,6 +412,17 @@ onMounted(() => {
   max-width: 720px;
   margin-bottom: 0 !important;
 }
+@container (max-width: 780px) {
+  .settings-section {
+    grid-template-columns: 1fr;
+    gap: 12px;
+  }
+  .settings-section__card {
+    max-width: none;
+  }
+}
+
+/* 旧浏览器兜底：按视口宽度堆叠 */
 @media (max-width: 900px) {
   .settings-section {
     grid-template-columns: 1fr;
