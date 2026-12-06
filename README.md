@@ -63,18 +63,18 @@ Do not use the development credentials in production.
 
 ## Linux Single-File Deployment
 
-Download the `v0.1.9` Linux archive from GitHub Releases, or build it:
+Download the `v0.1.10` Linux archive from GitHub Releases, or build it:
 
 ```bash
-make release-bundle VERSION=v0.1.9
+make release-bundle VERSION=v0.1.10
 ```
 
 Only the executable is required at runtime because the web UI and default
 configuration are embedded:
 
 ```bash
-tar -xzf netconfighub-v0.1.9-linux-amd64.tar.gz
-cd netconfighub-v0.1.9-linux-amd64
+tar -xzf netconfighub-v0.1.10-linux-amd64.tar.gz
+cd netconfighub-v0.1.10-linux-amd64
 
 export NCH_ENV=production
 export NCH_DATA_DIR="$PWD/data"
@@ -270,7 +270,7 @@ Go binary.
 Build a versioned Linux release bundle:
 
 ```bash
-make release-bundle VERSION=v0.1.9
+make release-bundle VERSION=v0.1.10
 ```
 
 ## Release
@@ -278,7 +278,7 @@ make release-bundle VERSION=v0.1.9
 Current release tag:
 
 ```text
-v0.1.9
+v0.1.10
 ```
 
 See `RELEASE_NOTES.md` for release contents and verification notes.

@@ -1,5 +1,36 @@
 # Release Notes
 
+## v0.1.10
+
+Sidebar border alignment fix.
+
+### Fixes
+
+- The sidebar menu no longer overflows and hides the sidebar's right border. TDesign's
+  default menu width (232px) overrode the component's `width: 100%`, so in the 220px
+  sidebar it spilled 12px to the right with the same background colour, covering the
+  1px border and intruding into the content area. The right edge of the sidebar looked
+  misaligned above and below the header. The menu is now forced to the sidebar width.
+
+### Verification
+
+```bash
+go vet ./...
+go test ./...
+cd web && npm run build && npx eslint src --ext .vue,.ts
+cd web && npx playwright test
+```
+
+Observed results: `go vet` and `go test ./...` pass; the frontend build and lint pass;
+Playwright reports 106 passed. A 3x zoomed capture of the sidebar edge confirms the
+border line is continuous from the top of the window to the bottom.
+
+### Assets
+
+- `netconfighub-v0.1.10-linux-amd64.tar.gz`
+- `netconfighub-v0.1.10-linux-amd64.tar.gz.sha256`
+
+
 ## v0.1.9
 
 Commercial-grade UI/UX polish across the whole console, plus three layout fixes.
