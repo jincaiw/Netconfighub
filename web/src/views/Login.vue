@@ -142,7 +142,7 @@ async function handleLogin() {
 }
 
 .login-submit {
-  margin-top: 8px;
+  margin-top: 16px;
 }
 
 .login-footnote {

@@ -58,3 +58,25 @@ const groupId = computed({
   set: (value: number | null) => emit('update:selectedGroup', value),
 })
 </script>
+
+<style scoped>
+@media (max-width: 768px) {
+  /* 窄屏：搜索、筛选与主操作通栏；导出/导入并排，减少纵向占用 */
+  :deep(.t-space-item:nth-child(1)),
+  :deep(.t-space-item:nth-child(2)),
+  :deep(.t-space-item:nth-child(5)) {
+    flex: 1 1 100% !important;
+  }
+  :deep(.t-space-item:nth-child(3)),
+  :deep(.t-space-item:nth-child(4)) {
+    flex: 1 1 45% !important;
+  }
+  :deep(.t-space-item:nth-child(1) .t-input),
+  :deep(.t-space-item:nth-child(2) .t-select),
+  :deep(.t-space-item:nth-child(3) .t-button),
+  :deep(.t-space-item:nth-child(4) .t-button),
+  :deep(.t-space-item:nth-child(5) .t-button) {
+    width: 100% !important;
+  }
+}
+</style>

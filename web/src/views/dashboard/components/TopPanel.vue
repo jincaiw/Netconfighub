@@ -120,5 +120,14 @@ const cards = computed<
   color: var(--shadcn-muted-foreground);
 }
 
-@media (max-width: 768px) { .metric-card { min-height: 100px; padding: 18px; } }
+@media (max-width: 768px) {
+  /* 全局规则会把 t-col 压成整行；KPI 卡数值短，窄屏改为 2×2 更省屏 */
+  .top-panel :deep(.t-col) {
+    flex: 0 0 50% !important;
+    max-width: 50% !important;
+  }
+  .metric-card { min-height: 104px; padding: 14px 16px; gap: 4px; }
+  .kpi-value { font-size: 20px; }
+  .kpi-icon { width: 28px; height: 28px; font-size: 14px; }
+}
 </style>

@@ -32,7 +32,7 @@ test.describe('仪表盘响应式栅格', () => {
     )
   }
 
-  test('1920 四卡同排、TOP5 并排、任务与失败概览 8:4；1024 两列；390 单列', async ({ page }) => {
+  test('1920 四卡同排、TOP5 并排、任务与失败概览 8:4；1024 两列；390 两列（2×2）', async ({ page }) => {
     await login(page)
     await expect(page.getByText('设备总数')).toBeVisible()
 
@@ -60,7 +60,12 @@ test.describe('仪表盘响应式栅格', () => {
     expect(midCards.filter((c) => Math.abs(c.y - midCards[0].y) < 2)).toHaveLength(2)
 
     await page.setViewportSize({ width: 390, height: 844 })
+    // 窄屏 KPI 为 2×2：两行、每行两卡且等宽（数值短，比单列更省屏）。
     const smallCards = await cardBoxes(page, '.metric-card')
-    expect(new Set(smallCards.map((c) => Math.round(c.y))).size).toBe(4)
+    expect(new Set(smallCards.map((c) => Math.round(c.y))).size).toBe(2)
+    expect(smallCards.filter((c) => Math.abs(c.y - smallCards[0].y) < 2)).toHaveLength(2)
+    for (const card of smallCards) {
+      expect(Math.abs(card.width - smallCards[0].width)).toBeLessThan(2)
+    }
   })
 })

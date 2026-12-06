@@ -34,64 +34,75 @@
       />
     </t-card>
 
-    <t-dialog v-model:visible="showCreateModal" header="添加设备" :width="560">
-      <t-form ref="createFormRef" :data="newDevice" :rules="createRules" label-align="left" label-width="90px">
-        <t-form-item label="设备名称" name="name">
-          <t-input v-model="newDevice.name" placeholder="请输入设备名称" />
-        </t-form-item>
-        <t-form-item label="IP 地址" name="ip">
-          <t-input v-model="newDevice.ip" placeholder="请输入 IP 地址" />
-        </t-form-item>
-        <t-form-item label="厂商" name="vendor">
-          <t-select
-            v-model="newDevice.vendor"
-            :options="vendorOptions"
-            placeholder="请选择厂商"
-            @change="handleVendorChange"
-          />
-        </t-form-item>
-        <t-form-item label="型号" name="model">
-          <t-input v-model="newDevice.model" placeholder="请输入型号" />
-        </t-form-item>
-        <t-form-item label="连接协议" name="protocol">
-          <t-select
-            v-model="newDevice.protocol"
-            :options="protocolOptions"
-            placeholder="请选择协议"
-          />
-        </t-form-item>
-        <t-form-item label="采集方式" name="collection_mode">
-          <t-select v-model="newDevice.collection_mode" :options="collectionModeOptions" />
-          <div v-if="newDevice.collection_mode === 'sftp_push'" class="collection-hint">
+        <t-dialog v-model:visible="showCreateModal" header="添加设备" :width="680">
+      <t-form ref="createFormRef" :data="newDevice" :rules="createRules" label-align="left" label-width="88px">
+        <p class="form-section-title">基础信息</p>
+        <div class="device-form-grid">
+          <t-form-item class="span-2" label="设备名称" name="name">
+            <t-input v-model="newDevice.name" placeholder="请输入设备名称" />
+          </t-form-item>
+          <t-form-item label="IP 地址" name="ip">
+            <t-input v-model="newDevice.ip" placeholder="请输入 IP 地址" />
+          </t-form-item>
+          <t-form-item label="端口" name="port">
+            <t-input-number v-model="newDevice.port" :min="1" :max="65535" style="width: 100%" />
+          </t-form-item>
+          <t-form-item label="厂商" name="vendor">
+            <t-select
+              v-model="newDevice.vendor"
+              :options="vendorOptions"
+              placeholder="请选择厂商"
+              @change="handleVendorChange"
+            />
+          </t-form-item>
+          <t-form-item label="型号" name="model">
+            <t-input v-model="newDevice.model" placeholder="请输入型号" />
+          </t-form-item>
+          <t-form-item label="分组">
+            <t-select
+              v-model="newDevice.group_id"
+              :options="groupOptions"
+              placeholder="请选择分组"
+              clearable
+            />
+          </t-form-item>
+        </div>
+
+        <p class="form-section-title">连接与凭据</p>
+        <div class="device-form-grid">
+          <t-form-item label="连接协议" name="protocol">
+            <t-select
+              v-model="newDevice.protocol"
+              :options="protocolOptions"
+              placeholder="请选择协议"
+            />
+          </t-form-item>
+          <t-form-item label="采集方式" name="collection_mode">
+            <t-select v-model="newDevice.collection_mode" :options="collectionModeOptions" />
+          </t-form-item>
+          <div v-if="newDevice.collection_mode === 'sftp_push'" class="span-2 collection-hint">
             该设备不会被平台拉取，需在设备详情中创建 SFTP 上传账号后由设备主动上传配置。
           </div>
-        </t-form-item>
-        <t-form-item label="端口" name="port">
-          <t-input-number v-model="newDevice.port" :min="1" :max="65535" style="width: 100%" />
-        </t-form-item>
-        <t-form-item label="用户名" name="username">
-          <t-input v-model="newDevice.username" placeholder="请输入用户名" />
-        </t-form-item>
-        <t-form-item label="密码" name="password">
-          <t-input v-model="newDevice.password" type="password" placeholder="请输入密码（与 SSH 私钥至少填一项）" />
-        </t-form-item>
-        <t-form-item label="SSH 私钥">
-          <t-textarea v-model="newDevice.ssh_key" :autosize="{ minRows: 3 }" placeholder="可选，粘贴 SSH 私钥" />
-        </t-form-item>
-        <t-form-item label="特权模式密码">
-          <t-input v-model="newDevice.enable_password" type="password" placeholder="可选，特权模式密码" />
-        </t-form-item>
-        <t-form-item label="备份间隔">
-          <t-input v-model="newDevice.backup_interval" placeholder="如 30m, 1h, 24h，留空使用默认" />
-        </t-form-item>
-        <t-form-item label="分组">
-          <t-select
-            v-model="newDevice.group_id"
-            :options="groupOptions"
-            placeholder="请选择分组"
-            clearable
-          />
-        </t-form-item>
+          <t-form-item label="用户名" name="username">
+            <t-input v-model="newDevice.username" placeholder="请输入用户名" />
+          </t-form-item>
+          <t-form-item label="密码" name="password">
+            <t-input v-model="newDevice.password" type="password" placeholder="请输入密码或 SSH 私钥" />
+          </t-form-item>
+          <t-form-item class="span-2" label="SSH 私钥">
+            <t-textarea v-model="newDevice.ssh_key" :autosize="{ minRows: 3 }" placeholder="可选，粘贴 SSH 私钥" />
+          </t-form-item>
+          <t-form-item class="span-2" label="特权模式密码">
+            <t-input v-model="newDevice.enable_password" type="password" placeholder="可选，特权模式密码" />
+          </t-form-item>
+        </div>
+
+        <p class="form-section-title">备份策略</p>
+        <div class="device-form-grid">
+          <t-form-item label="备份间隔">
+            <t-input v-model="newDevice.backup_interval" placeholder="如 30m, 1h, 24h，留空使用默认" />
+          </t-form-item>
+        </div>
       </t-form>
       <template #footer>
         <t-button variant="outline" @click="handleCancelCreate">取消</t-button>
@@ -99,64 +110,75 @@
       </template>
     </t-dialog>
 
-    <t-dialog v-model:visible="showEditModal" header="编辑设备" :width="560">
-      <t-form ref="editFormRef" :data="editingDevice" :rules="createRules" label-align="left" label-width="90px">
-        <t-form-item label="设备名称" name="name">
-          <t-input v-model="editingDevice.name" placeholder="请输入设备名称" />
-        </t-form-item>
-        <t-form-item label="IP 地址" name="ip">
-          <t-input v-model="editingDevice.ip" placeholder="请输入 IP 地址" />
-        </t-form-item>
-        <t-form-item label="厂商" name="vendor">
-          <t-select
-            v-model="editingDevice.vendor"
-            :options="vendorOptions"
-            placeholder="请选择厂商"
-            @change="handleEditVendorChange"
-          />
-        </t-form-item>
-        <t-form-item label="型号" name="model">
-          <t-input v-model="editingDevice.model" placeholder="请输入型号" />
-        </t-form-item>
-        <t-form-item label="连接协议" name="protocol">
-          <t-select
-            v-model="editingDevice.protocol"
-            :options="protocolOptions"
-            placeholder="请选择协议"
-          />
-        </t-form-item>
-        <t-form-item label="采集方式" name="collection_mode">
-          <t-select v-model="editingDevice.collection_mode" :options="collectionModeOptions" />
-          <div v-if="editingDevice.collection_mode === 'sftp_push'" class="collection-hint">
+        <t-dialog v-model:visible="showEditModal" header="编辑设备" :width="680">
+      <t-form ref="editFormRef" :data="editingDevice" :rules="createRules" label-align="left" label-width="88px">
+        <p class="form-section-title">基础信息</p>
+        <div class="device-form-grid">
+          <t-form-item class="span-2" label="设备名称" name="name">
+            <t-input v-model="editingDevice.name" placeholder="请输入设备名称" />
+          </t-form-item>
+          <t-form-item label="IP 地址" name="ip">
+            <t-input v-model="editingDevice.ip" placeholder="请输入 IP 地址" />
+          </t-form-item>
+          <t-form-item label="端口" name="port">
+            <t-input-number v-model="editingDevice.port" :min="1" :max="65535" style="width: 100%" />
+          </t-form-item>
+          <t-form-item label="厂商" name="vendor">
+            <t-select
+              v-model="editingDevice.vendor"
+              :options="vendorOptions"
+              placeholder="请选择厂商"
+              @change="handleEditVendorChange"
+            />
+          </t-form-item>
+          <t-form-item label="型号" name="model">
+            <t-input v-model="editingDevice.model" placeholder="请输入型号" />
+          </t-form-item>
+          <t-form-item label="分组">
+            <t-select
+              v-model="editingDevice.group_id"
+              :options="groupOptions"
+              placeholder="请选择分组"
+              clearable
+            />
+          </t-form-item>
+        </div>
+
+        <p class="form-section-title">连接与凭据</p>
+        <div class="device-form-grid">
+          <t-form-item label="连接协议" name="protocol">
+            <t-select
+              v-model="editingDevice.protocol"
+              :options="protocolOptions"
+              placeholder="请选择协议"
+            />
+          </t-form-item>
+          <t-form-item label="采集方式" name="collection_mode">
+            <t-select v-model="editingDevice.collection_mode" :options="collectionModeOptions" />
+          </t-form-item>
+          <div v-if="editingDevice.collection_mode === 'sftp_push'" class="span-2 collection-hint">
             该设备不会被平台拉取，需由设备通过 SFTP 主动上传配置。
           </div>
-        </t-form-item>
-        <t-form-item label="端口" name="port">
-          <t-input-number v-model="editingDevice.port" :min="1" :max="65535" style="width: 100%" />
-        </t-form-item>
-        <t-form-item label="用户名" name="username">
-          <t-input v-model="editingDevice.username" placeholder="请输入用户名" />
-        </t-form-item>
-        <t-form-item label="密码">
-          <t-input v-model="editingDevice.password" type="password" placeholder="留空则不修改" />
-        </t-form-item>
-        <t-form-item label="SSH 私钥">
-          <t-textarea v-model="editingDevice.ssh_key" :autosize="{ minRows: 3 }" placeholder="留空则不修改" />
-        </t-form-item>
-        <t-form-item label="特权模式密码">
-          <t-input v-model="editingDevice.enable_password" type="password" placeholder="留空则不修改" />
-        </t-form-item>
-        <t-form-item label="备份间隔">
-          <t-input v-model="editingDevice.backup_interval" placeholder="如 30m, 1h, 24h，留空使用默认" />
-        </t-form-item>
-        <t-form-item label="分组">
-          <t-select
-            v-model="editingDevice.group_id"
-            :options="groupOptions"
-            placeholder="请选择分组"
-            clearable
-          />
-        </t-form-item>
+          <t-form-item label="用户名" name="username">
+            <t-input v-model="editingDevice.username" placeholder="请输入用户名" />
+          </t-form-item>
+          <t-form-item label="密码">
+            <t-input v-model="editingDevice.password" type="password" placeholder="留空则不修改" />
+          </t-form-item>
+          <t-form-item class="span-2" label="SSH 私钥">
+            <t-textarea v-model="editingDevice.ssh_key" :autosize="{ minRows: 3 }" placeholder="留空则不修改" />
+          </t-form-item>
+          <t-form-item class="span-2" label="特权模式密码">
+            <t-input v-model="editingDevice.enable_password" type="password" placeholder="留空则不修改" />
+          </t-form-item>
+        </div>
+
+        <p class="form-section-title">备份策略</p>
+        <div class="device-form-grid">
+          <t-form-item label="备份间隔">
+            <t-input v-model="editingDevice.backup_interval" placeholder="如 30m, 1h, 24h，留空使用默认" />
+          </t-form-item>
+        </div>
       </t-form>
       <template #footer>
         <t-button variant="outline" @click="handleCancelEdit">取消</t-button>
@@ -607,10 +629,43 @@ onMounted(() => {
 
 <style scoped>
 .collection-hint {
-  margin-top: 4px;
+  margin: 0 0 8px;
+  padding: 8px 12px;
+  border-radius: var(--td-radius-default);
+  background: var(--td-bg-color-container-hover);
   font-size: 12px;
-  line-height: 1.5;
+  line-height: 1.6;
   color: var(--td-text-color-secondary, #888);
+}
+
+/* 弹窗表单：分区标题 + 双列栅格（短字段并排，长字段跨两列），窄屏退化为单列 */
+.form-section-title {
+  margin: 20px 0 10px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--shadcn-border);
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--shadcn-foreground);
+}
+.form-section-title:first-child {
+  margin-top: 0;
+}
+.device-form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  column-gap: 20px;
+  align-items: start;
+}
+.device-form-grid .span-2 {
+  grid-column: span 2;
+}
+@media (max-width: 768px) {
+  .device-form-grid {
+    grid-template-columns: 1fr;
+  }
+  .device-form-grid .span-2 {
+    grid-column: span 1;
+  }
 }
 
 .device-list {

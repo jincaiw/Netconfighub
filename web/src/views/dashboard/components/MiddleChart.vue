@@ -172,7 +172,8 @@ function onRangeChange(value: unknown): void {
 
 function updateSize(): void {
   const w = document.documentElement.clientWidth
-  resizeTime.value = w >= 1400 && w < 1920 ? Number((w / 2080).toFixed(2)) : w < 1080 ? Number((w / 1080).toFixed(2)) : 1
+  // 窄屏按宽度等比缩小，但设下限，避免图表被压到不足 230px、坐标轴标签互相重叠。
+  resizeTime.value = w >= 1400 && w < 1920 ? Number((w / 2080).toFixed(2)) : w < 1080 ? Math.max(0.7, Number((w / 1080).toFixed(2))) : 1
   lineChart?.resize(); pieChart?.resize()
 }
 
