@@ -13,7 +13,7 @@
         row-key="id"
         @page-change="handlePageChange"
       >
-        <template #empty><span class="empty-state-text">暂无数据</span></template>
+        <template #empty><AppEmpty title="暂无审计记录" description="管理员的关键操作会在这里留痕" /></template>
       </t-table>
     </t-card>
   </div>
@@ -24,6 +24,7 @@ import { ref, reactive, computed, onMounted } from 'vue'
 import { MessagePlugin, type PrimaryTableCol } from 'tdesign-vue-next'
 import { getAuditLogs } from '@/api/audit'
 import { formatDateTime } from '@/utils/datetime'
+import AppEmpty from '@/components/AppEmpty.vue'
 import type { AuditLog } from '@/types'
 
 const loading = ref(false)

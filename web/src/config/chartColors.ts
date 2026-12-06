@@ -10,6 +10,11 @@ export interface ChartColors {
   containerColor: string
   primaryColor: string
   seriesColors: string[]
+  /** 语义色：全站图表按「含义」取色，成功/失败/进行中在不同图表中保持一致。 */
+  successColor: string
+  dangerColor: string
+  warningColor: string
+  infoColor: string
 }
 
 // shadcn light: chart-1 orange / chart-2 teal / chart-3 blue / chart-4 yellow / chart-5 red
@@ -20,6 +25,10 @@ export const LIGHT_CHART_COLORS: ChartColors = {
   containerColor: '#ffffff',
   primaryColor: '#27272a',
   seriesColors: ['#f97316', '#0d9488', '#2563eb', '#ca8a04', '#dc2626'],
+  successColor: '#16a34a',
+  dangerColor: '#dc2626',
+  warningColor: '#d97706',
+  infoColor: '#2563eb',
 }
 
 // shadcn dark: chart-1 indigo / chart-2 emerald / chart-3 amber / chart-4 purple / chart-5 rose
@@ -30,6 +39,10 @@ export const DARK_CHART_COLORS: ChartColors = {
   containerColor: '#1f1f22',
   primaryColor: '#e4e4e7',
   seriesColors: ['#818cf8', '#34d399', '#fbbf24', '#c084fc', '#fb7185'],
+  successColor: '#4ade80',
+  dangerColor: '#f87171',
+  warningColor: '#fbbf24',
+  infoColor: '#60a5fa',
 }
 
 export const DEFAULT_CHART_COLORS: ChartColors = LIGHT_CHART_COLORS

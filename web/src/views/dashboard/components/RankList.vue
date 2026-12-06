@@ -12,14 +12,10 @@
           <template #index="{ rowIndex }">
             <span :class="rankClass(rowIndex)">{{ rowIndex + 1 }}</span>
           </template>
-          <template #trend="{ row }">
-            <trend v-if="row.trend" :type="row.trend.direction" :describe="`${row.trend.percent}%`" />
-            <span v-else>—</span>
-          </template>
           <template #operation="{ row }">
             <t-link theme="primary" @click="goDetail(row.deviceId)">详情</t-link>
           </template>
-          <template #empty><t-empty description="暂无失败记录" /></template>
+          <template #empty><AppEmpty title="暂无失败记录" /></template>
         </t-table>
       </t-card>
     </t-col>
@@ -35,14 +31,10 @@
           <template #index="{ rowIndex }">
             <span :class="rankClass(rowIndex)">{{ rowIndex + 1 }}</span>
           </template>
-          <template #trend="{ row }">
-            <trend v-if="row.trend" :type="row.trend.direction" :describe="`${row.trend.percent}%`" />
-            <span v-else>—</span>
-          </template>
           <template #operation="{ row }">
             <t-link theme="primary" @click="goDetail(row.deviceId)">详情</t-link>
           </template>
-          <template #empty><t-empty description="暂无任务记录" /></template>
+          <template #empty><AppEmpty title="暂无任务记录" /></template>
         </t-table>
       </t-card>
     </t-col>
@@ -53,7 +45,7 @@
 import { computed, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import type { PrimaryTableCol } from 'tdesign-vue-next'
-import Trend from '@/components/trend/index.vue'
+import AppEmpty from '@/components/AppEmpty.vue'
 import type { BackupTask } from '@/types'
 import { rankByPeriod, type RankItem } from '../index'
 
@@ -62,21 +54,15 @@ const router = useRouter()
 const failedPeriod = ref<'week' | 'month'>('week')
 const countPeriod = ref<'week' | 'month'>('week')
 
-type Row = RankItem & { trend: null }
+type Row = RankItem
 
-// 真实数据无逐设备历史环比时显示中性占位，不伪造涨跌。
-function withTrend(items: RankItem[]): Row[] {
-  return items.map((item) => ({ ...item, trend: null }))
-}
-
-const failedData = computed(() => withTrend(rankByPeriod(props.tasks, failedPeriod.value, 'failed')))
-const countData = computed(() => withTrend(rankByPeriod(props.tasks, countPeriod.value, 'count')))
+const failedData = computed<Row[]>(() => rankByPeriod(props.tasks, failedPeriod.value, 'failed'))
+const countData = computed<Row[]>(() => rankByPeriod(props.tasks, countPeriod.value, 'count'))
 
 const columns: PrimaryTableCol<Row>[] = [
   { align: 'center', colKey: 'index', title: '排名', width: 70, fixed: 'left' },
   { align: 'left', ellipsis: true, colKey: 'deviceName', title: '设备', width: 150 },
-  { align: 'center', colKey: 'trend', title: '趋势', width: 110 },
-  { align: 'center', colKey: 'count', title: '次数', width: 80 },
+  { align: 'center', colKey: 'count', title: '次数', width: 90 },
   { align: 'center', colKey: 'operation', title: '操作', width: 80, fixed: 'right' },
 ]
 

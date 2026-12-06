@@ -92,8 +92,8 @@ function option(): echarts.EChartsCoreOption {
     legend: { icon: 'rect', itemWidth: 12, itemHeight: 4, data: ['成功', '失败'], textStyle: { fontSize: 12, color: c.placeholderColor }, left: 'center', bottom: 0 },
     // 按天堆叠展示成功/失败数量：既避免“总量=全部失败”时两条完全相同的柱，也更直观。
     series: [
-      { name: '成功', type: 'bar', stack: 'total', barMaxWidth: 28, data: points.value.map((p) => p.success), itemStyle: { color: '#22c55e' } },
-      { name: '失败', type: 'bar', stack: 'total', barMaxWidth: 28, data: points.value.map((p) => p.failed), itemStyle: { color: '#ef4444' } },
+      { name: '成功', type: 'bar', stack: 'total', barMaxWidth: 28, data: points.value.map((p) => p.success), itemStyle: { color: c.successColor, borderRadius: [0, 0, 0, 0] } },
+      { name: '失败', type: 'bar', stack: 'total', barMaxWidth: 28, data: points.value.map((p) => p.failed), itemStyle: { color: c.dangerColor } },
     ],
   }
 }

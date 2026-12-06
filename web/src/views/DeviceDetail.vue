@@ -58,8 +58,8 @@
           <t-descriptions-item label="备份状态">
             <BackupStatus v-if="device" :status="device.last_backup_status" />
           </t-descriptions-item>
-          <t-descriptions-item label="最近备份"><span class="datetime-cell" :title="device?.last_backup_at || ''">{{ formatDateTime(device?.last_backup_at) }}</span></t-descriptions-item>
-          <t-descriptions-item label="失败原因" :span="2">{{ device?.last_failure_reason || '-' }}</t-descriptions-item>
+          <t-descriptions-item label="最近备份" :span="lastBackupSpan"><span class="datetime-cell" :title="device?.last_backup_at || ''">{{ formatDateTime(device?.last_backup_at) }}</span></t-descriptions-item>
+          <t-descriptions-item label="失败原因" :span="descColumns">{{ device?.last_failure_reason || '-' }}</t-descriptions-item>
         </t-descriptions>
       </t-card>
 
@@ -149,10 +149,10 @@ import { ChevronLeftIcon } from 'tdesign-icons-vue-next'
 import { getDevice, enableDevice, disableDevice } from '@/api/device'
 import { triggerDeviceBackup } from '@/api/backup'
 import { getDeviceConfig, getDeviceVersions, getDeviceDeviations, getConfigDiff } from '@/api/config'
+import { formatDateTime } from '@/utils/datetime'
 import type { Device, ConfigVersion, Deviation, DiffResult } from '@/types'
 import BackupStatus from '@/components/BackupStatus.vue'
 import SftpPanel from '@/components/device/SftpPanel.vue'
-import { formatDateTime } from '@/utils/datetime'
 
 const router = useRouter()
 const route = useRoute()
@@ -178,6 +178,8 @@ const isInvalidId = Number.isNaN(deviceId) || deviceId <= 0
 const viewportWidth = ref(window.innerWidth)
 const onResize = () => { viewportWidth.value = window.innerWidth }
 const descColumns = computed(() => (viewportWidth.value < 768 ? 1 : viewportWidth.value < 1100 ? 2 : 3))
+// 让每行都填满：两列/三列时「最近备份」占两格，「失败原因」独占整行，避免出现空单元格。
+const lastBackupSpan = computed(() => (descColumns.value === 1 ? 1 : 2))
 onMounted(() => window.addEventListener('resize', onResize))
 onUnmounted(() => window.removeEventListener('resize', onResize))
 const selectedFromHash = ref<string | null>(null)

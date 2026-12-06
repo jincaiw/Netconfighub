@@ -79,8 +79,14 @@ function handleMenuSelect(key: string | number) {
   border-radius: var(--td-radius-default);
 }
 
+:deep(.t-menu__item:hover) {
+  background-color: var(--td-bg-color-container-hover);
+}
+
 :deep(.t-menu__item.t-is-active) {
   font-weight: 600;
+  color: var(--shadcn-foreground) !important;
+  background-color: var(--shadcn-muted) !important;
 }
 
 :deep(.t-menu-group__title) {

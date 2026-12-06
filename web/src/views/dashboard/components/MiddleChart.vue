@@ -26,7 +26,7 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { BarChart, PieChart } from 'echarts/charts'
+import { LineChart, PieChart } from 'echarts/charts'
 import { GridComponent, LegendComponent, TooltipComponent } from 'echarts/components'
 import * as echarts from 'echarts/core'
 import { CanvasRenderer } from 'echarts/renderers'
@@ -34,7 +34,7 @@ import { useSettingStore } from '@/stores/setting'
 import type { BackupTask } from '@/types'
 import { aggregateByDay, statusDistribution } from '../index'
 
-echarts.use([TooltipComponent, LegendComponent, PieChart, GridComponent, BarChart, CanvasRenderer])
+echarts.use([TooltipComponent, LegendComponent, PieChart, GridComponent, LineChart, CanvasRenderer])
 
 const props = defineProps<{ tasks: BackupTask[] }>()
 const settingStore = useSettingStore()
@@ -61,16 +61,24 @@ const hasPie = computed(() => pieSlices.value.length > 0)
 function barOption(): echarts.EChartsCoreOption {
   const c = settingStore.chartColors
   const days = lineData.value.map((p) => p.date.slice(5))
-  // shadcn Overview：主色填充的圆角柱状图（primary 近黑/近白，随主题）
-  const primary = c.primaryColor
+  // 趋势用成功/失败双折线：与下方「备份量趋势」的堆叠柱区分，语义色全站一致。
   return {
+    color: [c.successColor, c.dangerColor],
     tooltip: {
       trigger: 'axis',
       backgroundColor: c.containerColor,
       borderColor: c.borderColor,
       textStyle: { color: c.textColor },
     },
-    grid: { left: 8, right: 16, top: 12, bottom: 8, containLabel: true },
+    legend: {
+      data: ['成功', '失败'],
+      left: 'center',
+      bottom: 0,
+      itemWidth: 12,
+      itemHeight: 4,
+      textStyle: { color: c.placeholderColor, fontSize: 12 },
+    },
+    grid: { left: 8, right: 16, top: 12, bottom: 28, containLabel: true },
     xAxis: {
       type: 'category',
       data: days,
@@ -85,13 +93,24 @@ function barOption(): echarts.EChartsCoreOption {
       axisLabel: { color: c.placeholderColor, fontSize: 12 },
       splitLine: { lineStyle: { color: c.borderColor } },
     },
-    series: [{
-      name: '备份量',
-      type: 'bar',
-      data: lineData.value.map((p) => p.total),
-      barMaxWidth: 28,
-      itemStyle: { color: primary, borderRadius: [4, 4, 0, 0] },
-    }],
+    series: [
+      {
+        name: '成功',
+        type: 'line',
+        smooth: true,
+        symbolSize: 6,
+        lineStyle: { width: 2 },
+        data: lineData.value.map((p) => p.success),
+      },
+      {
+        name: '失败',
+        type: 'line',
+        smooth: true,
+        symbolSize: 6,
+        lineStyle: { width: 2 },
+        data: lineData.value.map((p) => p.failed),
+      },
+    ],
   }
 }
 
@@ -102,8 +121,11 @@ function pieOption(): echarts.EChartsCoreOption {
   const top = [...pieSlices.value].sort((a, b) => b.value - a.value)[0]
   const topPercent = total > 0 && top ? Math.round((top.value / total) * 100) : 0
   const centerName = top ? `${top.name}占比` : '状态占比'
+  // 状态分布按语义取色：成功=绿、失败=红、进行中=琥珀，避免依赖 seriesColors 的顺序。
+  const statusColor = (name: string): string =>
+    name === '成功' ? c.successColor : name === '失败' ? c.dangerColor : c.warningColor
   return {
-    color: c.seriesColors,
+    color: pieSlices.value.map((s) => statusColor(s.name)),
     tooltip: { show: false },
     legend: { data: pieSlices.value.map((s) => s.name), textStyle: { color: c.placeholderColor }, left: 'center', bottom: 0, itemWidth: 12, itemHeight: 4 },
     series: [{

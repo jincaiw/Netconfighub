@@ -84,6 +84,30 @@ a {
   white-space: nowrap;
 }
 
+/* 表格「告警内容」单元格：标题一行 + 消息一行。单元格由表格列的渲染函数创建，
+   不带组件作用域属性，因此样式必须放在全局而不是组件 scoped 中。 */
+.alert-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.alert-cell__title {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--td-text-color-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.alert-cell__message {
+  font-size: 12px;
+  color: var(--td-text-color-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 /* 配置脱敏主开关关闭时子开关整体置灰，但仍保留可见与可发现性 */
 .sanitize-subitem--disabled {
   opacity: 0.55;

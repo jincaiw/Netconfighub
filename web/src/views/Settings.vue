@@ -10,9 +10,13 @@
         <t-button size="small" variant="outline" :loading="configLoading" @click="fetchSystemConfigs">重试</t-button>
       </template>
     </t-alert>
-    <t-row :gutter="[16, 16]">
-      <t-col :xs="12">
-        <t-card title="修改密码">
+    <div class="settings-sections">
+      <section class="settings-section">
+        <div class="settings-section__meta">
+          <h2>修改密码</h2>
+          <p>定期更换管理员密码；新密码至少 6 位。</p>
+        </div>
+        <t-card class="settings-section__card">
           <t-form :data="passwordForm" label-align="left" label-width="100px">
             <t-form-item label="旧密码">
               <t-input
@@ -43,23 +47,31 @@
             </t-form-item>
           </t-form>
         </t-card>
-      </t-col>
+      </section>
 
-      <t-col :xs="12">
-        <t-card title="接口令牌（Token）管理">
+      <section class="settings-section">
+        <div class="settings-section__meta">
+          <h2>接口令牌（Token）管理</h2>
+          <p>供脚本与外部系统调用 API 使用；令牌仅在创建时显示一次，请妥善保存。</p>
+        </div>
+        <t-card class="settings-section__card">
           <template #actions>
             <t-button theme="primary" @click="openCreateTokenModal">创建接口令牌（Token）</t-button>
           </template>
           <t-table :columns="tokenColumns" :data="tokens" :loading="tokensLoading" row-key="id" size="small">
             <template #created_at="{ row }">{{ formatDateTime(row.created_at) }}</template>
             <template #expires_at="{ row }">{{ formatDateTime(row.expires_at) }}</template>
-            <template #empty><span class="empty-state-text">暂无数据</span></template>
+            <template #empty><AppEmpty title="暂无接口令牌" description="创建后可用于脚本或外部系统调用 API" /></template>
           </t-table>
         </t-card>
-      </t-col>
+      </section>
 
-      <t-col :xs="12">
-        <t-card title="备份策略配置">
+      <section class="settings-section">
+        <div class="settings-section__meta">
+          <h2>备份策略配置</h2>
+          <p>未单独设置备份间隔的设备，按此默认间隔执行自动备份。</p>
+        </div>
+        <t-card class="settings-section__card">
           <t-form :data="backupConfig" label-align="left" label-width="140px">
             <t-form-item label="默认备份间隔(小时)">
               <t-input-number v-model="backupConfig.interval" :min="1" :max="720" style="width: 200px" />
@@ -69,10 +81,14 @@
             </t-form-item>
           </t-form>
         </t-card>
-      </t-col>
+      </section>
 
-      <t-col :xs="12">
-        <t-card title="配置脱敏">
+      <section class="settings-section">
+        <div class="settings-section__meta">
+          <h2>配置脱敏</h2>
+          <p>采集到的配置在入库前对密码等敏感字段做脱敏处理；关闭总开关后子项不生效。</p>
+        </div>
+        <t-card class="settings-section__card">
           <t-form :data="sanitizeConfig" label-align="left" label-width="180px">
             <t-form-item label="启用配置脱敏">
               <t-switch v-model="sanitizeConfig.enabled" data-testid="sanitize-main-switch" />
@@ -91,8 +107,8 @@
             </t-form-item>
           </t-form>
         </t-card>
-      </t-col>
-    </t-row>
+      </section>
+    </div>
 
     <t-dialog v-model:visible="showCreateToken" header="创建接口令牌（Token）" :width="440">
       <t-form label-align="left" label-width="80px">
@@ -134,6 +150,7 @@ import { getTokens, createToken, deleteToken } from '@/api/token'
 import { getConfigs, setConfig } from '@/api/config'
 import { changePassword } from '@/api/auth'
 import { formatDateTime } from '@/utils/datetime'
+import AppEmpty from '@/components/AppEmpty.vue'
 import type { ApiToken } from '@/types'
 
 const tokens = ref<ApiToken[]>([])
@@ -179,7 +196,7 @@ const tokenColumns: PrimaryTableCol<ApiToken>[] = [
     cell: (h, { row }) =>
       h(
         Button,
-        { size: 'small', theme: 'danger', variant: 'outline', onClick: () => handleDeleteToken(row) },
+        { size: 'small', theme: 'danger', variant: 'text', onClick: () => handleDeleteToken(row) },
         { default: () => '删除' },
       ),
   },
@@ -359,5 +376,45 @@ onMounted(() => {
 <style scoped>
 .settings {
   width: 100%;
+  max-width: 1120px;
+}
+
+/* 分区布局：左侧标题与说明，右侧卡片；窄屏堆叠 */
+.settings-sections {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+}
+.settings-section {
+  display: grid;
+  grid-template-columns: 260px minmax(0, 1fr);
+  gap: 24px;
+  align-items: start;
+}
+.settings-section__meta h2 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--shadcn-foreground);
+}
+.settings-section__meta p {
+  margin-top: 6px;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--shadcn-muted-foreground);
+}
+.settings-section__card {
+  max-width: 720px;
+  margin-bottom: 0 !important;
+}
+@media (max-width: 900px) {
+  .settings-section {
+    grid-template-columns: 1fr;
+    gap: 12px;
+  }
+  .settings-section__card {
+    max-width: none;
+  }
 }
 </style>

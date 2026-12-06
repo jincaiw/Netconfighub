@@ -34,7 +34,7 @@
         row-key="id"
         @page-change="handlePageChange"
       >
-        <template #empty><span class="empty-state-text">暂无数据</span></template>
+        <template #empty><AppEmpty title="暂无告警" description="所有告警均已处理，或当前筛选条件下没有记录" /></template>
       </t-table>
     </t-card>
   </div>
@@ -47,6 +47,7 @@ import { Button, Space, Tag, DialogPlugin, MessagePlugin, type PrimaryTableCol }
 import { getAlerts, markAlertAsRead, markAllAlertsAsRead, deleteAlert } from '@/api/alert'
 import { useAlertSummary } from '@/composables/useAlertSummary'
 import { formatDateTime } from '@/utils/datetime'
+import AppEmpty from '@/components/AppEmpty.vue'
 import type { Alert } from '@/types'
 
 const router = useRouter()
@@ -114,9 +115,8 @@ const columns: PrimaryTableCol<Alert>[] = [
   {
     title: '类型',
     colKey: 'type',
-    width: 100,
-    cell: (h, { row }) =>
-      h(Tag, { size: 'small', variant: 'light' }, { default: () => typeLabelMap[row.type] || row.type }),
+    width: 96,
+    cell: (_h, { row }) => typeLabelMap[row.type] || row.type,
   },
   {
     title: '级别',
@@ -128,8 +128,18 @@ const columns: PrimaryTableCol<Alert>[] = [
       }),
   },
   { title: '设备', colKey: 'device_name', width: 120 },
-  { title: '标题', colKey: 'title', ellipsis: true },
-  { title: '消息', colKey: 'message', ellipsis: true },
+  {
+    title: '告警内容',
+    colKey: 'content',
+    // 单元格内是 overflow:hidden 的省略文本，在自动布局下最小宽度为 0，必须显式给下限，
+    // 否则该列会被压缩成窄列、整行被撑高。
+    minWidth: 360,
+    cell: (h, { row }) =>
+      h('div', { class: 'alert-cell' }, [
+        h('div', { class: 'alert-cell__title', title: row.title }, row.title),
+        h('div', { class: 'alert-cell__message', title: row.message }, row.message),
+      ]),
+  },
   {
     title: '时间',
     colKey: 'created_at',
@@ -140,7 +150,8 @@ const columns: PrimaryTableCol<Alert>[] = [
   {
     title: '操作',
     colKey: 'actions',
-    width: 180,
+    width: 190,
+    fixed: 'right',
     cell: (h, { row }) =>
       h(
         Space,
@@ -149,13 +160,14 @@ const columns: PrimaryTableCol<Alert>[] = [
           default: () => [
             h(
               Button,
-              { size: 'small', onClick: () => handleViewDevice(row), disabled: !row.device_id },
+              { size: 'small', variant: 'text', theme: 'primary', onClick: () => handleViewDevice(row), disabled: !row.device_id },
               { default: () => '查看设备' },
             ),
             h(
               Button,
               {
                 size: 'small',
+                variant: 'text',
                 theme: row.is_read ? 'default' : 'primary',
                 onClick: () => handleMarkRead(row),
               },
@@ -163,7 +175,7 @@ const columns: PrimaryTableCol<Alert>[] = [
             ),
             h(
               Button,
-              { size: 'small', theme: 'danger', onClick: () => handleDelete(row) },
+              { size: 'small', variant: 'text', theme: 'danger', onClick: () => handleDelete(row) },
               { default: () => '删除' },
             ),
           ],

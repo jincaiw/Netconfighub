@@ -38,11 +38,12 @@
               <template #prefixIcon><LockOnIcon /></template>
             </t-input>
           </t-form-item>
-          <t-button theme="primary" block size="large" :loading="loading" @click="handleLogin">
+          <t-button class="login-submit" theme="primary" block size="large" :loading="loading" @click="handleLogin">
             登录
           </t-button>
         </t-form>
       </t-card>
+      <p class="login-footnote">仅限授权管理员访问，登录与关键操作会被审计记录</p>
     </div>
   </div>
 </template>
@@ -138,6 +139,18 @@ async function handleLogin() {
   box-shadow:
     0 0 0 70px var(--login-ring-soft),
     0 0 0 140px var(--login-ring-faint);
+}
+
+.login-submit {
+  margin-top: 8px;
+}
+
+.login-footnote {
+  margin-top: 20px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--shadcn-muted-foreground);
+  text-align: center;
 }
 
 .brand-mark {
