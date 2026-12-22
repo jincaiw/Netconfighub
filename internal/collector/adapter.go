@@ -63,7 +63,48 @@ func (a *DynamicAdapter) EnableCommand() string { return a.config.EnableCmd }
 func (a *DynamicAdapter) PromptPattern() string { return a.config.PromptRegex }
 
 func (a *DynamicAdapter) ParseOutput(raw string) (string, error) {
-	return parseOutputGeneric(raw, a.ShowRunningConfig(), a.config.PromptRegex), nil
+	if err := checkCLIOutput(raw); err != nil {
+		return "", err
+	}
+	content := parseOutputGeneric(raw, a.ShowRunningConfig(), a.config.PromptRegex)
+	if strings.TrimSpace(content) == "" {
+		return "", apperr.Wrap(apperr.ErrConfigEmpty, "设备未返回配置内容")
+	}
+	return content, nil
+}
+
+var cliFailure = regexp.MustCompile(`(?im)^[\t ]*(?:%[ \t]*|error:[ \t]*)?(?:invalid input|unrecognized command|unknown command|authorization failed|access denied|permission denied|insufficient privileges?|ambiguous command|incomplete command|bad password|authentication failed|command not found)\b`)
+var pageBreak = regexp.MustCompile(`(?im)^[ \t]*-{2,}[ \t]*more[ \t]*-{2,}`)
+var ansi = regexp.MustCompile(`\x1b\[[0-9;?]*[a-zA-Z]`)
+
+func checkCLIOutput(raw string) error {
+	// Never include the raw output in a failure message. It may contain secrets.
+	clean := stripANSI(raw)
+	if cliFailure.MatchString(clean) {
+		return apperr.Wrap(apperr.ErrCommandRejected, "设备拒绝命令，请检查型号与账号权限")
+	}
+	if pageBreak.MatchString(clean) {
+		return apperr.Wrap(apperr.ErrCommandRejected, "设备返回分页提示，无法确认配置完整性")
+	}
+	return nil
+}
+
+// Bind the end of a command to the actual prompt learned at login. Config
+// lines may also end with '#', '>' or a bracket, including at packet boundaries.
+func learnedPrompt(greeting string, fallback *regexp.Regexp) *regexp.Regexp {
+	last := strings.TrimSpace(greeting)
+	last = strings.TrimSpace(last[strings.LastIndexAny(last, "\r\n")+1:])
+	if last == "" || !fallback.MatchString(last) {
+		return fallback
+	}
+	return regexp.MustCompile(`(?:^|[\r\n])` + regexp.QuoteMeta(last) + `[ \t\r\n]*$`)
+}
+
+func needsEnable(d model.Device, adapter VendorAdapter, greeting string) bool {
+	if d.EnablePassword == "" || adapter.EnableCommand() == "" {
+		return false
+	}
+	return adapter.EnableCommand() != "enable" || !strings.HasSuffix(strings.TrimSpace(greeting), "#")
 }
 
 func getDisablePagingCommands(vendor model.Vendor) []string {
@@ -76,13 +117,10 @@ func getDisablePagingCommands(vendor model.Vendor) []string {
 
 func parseOutputGeneric(raw, command, promptPattern string) string {
 	re := regexp.MustCompile(promptPattern)
-	lines := strings.Split(raw, "\n")
+	lines := strings.Split(strings.Trim(raw, "\r\n "), "\n")
 	var result []string
 	for i, line := range lines {
 		trimmed := strings.TrimRight(line, "\r ")
-		if strings.Contains(trimmed, "--More--") || strings.Contains(trimmed, "---- More ----") {
-			continue
-		}
 		if strings.Contains(trimmed, "\x1b[") {
 			trimmed = stripANSI(trimmed)
 		}
@@ -107,7 +145,6 @@ func parseOutputGeneric(raw, command, promptPattern string) string {
 }
 
 func stripANSI(s string) string {
-	ansi := regexp.MustCompile(`\x1b\[[0-9;]*[a-zA-Z]`)
 	return ansi.ReplaceAllString(s, "")
 }
 

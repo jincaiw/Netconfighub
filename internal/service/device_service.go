@@ -5,11 +5,13 @@ import (
 	"context"
 	"encoding/csv"
 	"fmt"
+	"net"
 	"strconv"
 	"strings"
 
 	"github.com/netconfighub/netconfighub/internal/apperr"
 	"github.com/netconfighub/netconfighub/internal/baseline"
+	"github.com/netconfighub/netconfighub/internal/config"
 	"github.com/netconfighub/netconfighub/internal/crypto"
 	"github.com/netconfighub/netconfighub/internal/gitstore"
 	"github.com/netconfighub/netconfighub/internal/model"
@@ -18,6 +20,7 @@ import (
 )
 
 type deviceServiceImpl struct {
+	wake           func()
 	deviceRepo     repository.DeviceRepository
 	groupRepo      repository.GroupRepository
 	backupTaskRepo repository.BackupTaskRepository
@@ -37,8 +40,14 @@ func NewDeviceService(
 	baselineEngine baseline.Engine,
 	san *sanitizer.Sanitizer,
 	encryptionKey string,
+	onScheduleChange ...func(),
 ) DeviceService {
+	wake := func() {}
+	if len(onScheduleChange) > 0 && onScheduleChange[0] != nil {
+		wake = onScheduleChange[0]
+	}
 	return &deviceServiceImpl{
+		wake:           wake,
 		deviceRepo:     deviceRepo,
 		groupRepo:      groupRepo,
 		backupTaskRepo: backupTaskRepo,
@@ -51,6 +60,7 @@ func NewDeviceService(
 }
 
 func (s *deviceServiceImpl) Create(ctx context.Context, device *model.Device) (*model.Device, error) {
+	device.Name = strings.TrimSpace(device.Name)
 	if err := validateStorageName("设备名称", device.Name); err != nil {
 		return nil, err
 	}
@@ -62,10 +72,6 @@ func (s *deviceServiceImpl) Create(ctx context.Context, device *model.Device) (*
 	}
 	if err := normalizeCollectionMode(device); err != nil {
 		return nil, err
-	}
-	// 拉取模式必须有可用凭据；SFTP 推送设备由设备主动上传，平台不需要拉取凭据。
-	if device.IsPullable() && device.Password == "" && device.SSHKey == "" {
-		return nil, fmt.Errorf("拉取模式需要提供密码或 SSH 私钥")
 	}
 	if device.Port < 1 || device.Port > 65535 {
 		return nil, fmt.Errorf("无效的端口号，范围: 1-65535")
@@ -106,6 +112,7 @@ func (s *deviceServiceImpl) Create(ctx context.Context, device *model.Device) (*
 	if err := s.deviceRepo.Create(ctx, device); err != nil {
 		return nil, err
 	}
+	s.wake()
 	result, err := s.deviceRepo.FindByID(ctx, device.ID)
 	if err != nil {
 		return nil, err
@@ -138,6 +145,7 @@ func (s *deviceServiceImpl) List(ctx context.Context, groupID *uint, vendor *str
 }
 
 func (s *deviceServiceImpl) Update(ctx context.Context, id uint, device *model.Device) (*model.Device, error) {
+	device.Name = strings.TrimSpace(device.Name)
 	if err := validateStorageName("设备名称", device.Name); err != nil {
 		return nil, err
 	}
@@ -155,6 +163,7 @@ func (s *deviceServiceImpl) Update(ctx context.Context, id uint, device *model.D
 			return nil, fmt.Errorf("设备 IP 已存在")
 		}
 	}
+	existing.ConfigVendor, existing.ConfigDevice = existing.ConfigLocation()
 	existing.Name = device.Name
 	existing.IP = device.IP
 	existing.Vendor = device.Vendor
@@ -212,6 +221,7 @@ func (s *deviceServiceImpl) Update(ctx context.Context, id uint, device *model.D
 	if err := s.deviceRepo.Update(ctx, existing); err != nil {
 		return nil, err
 	}
+	s.wake()
 	result, err := s.deviceRepo.FindByID(ctx, id)
 	if err != nil {
 		return nil, err
@@ -225,7 +235,11 @@ func (s *deviceServiceImpl) Delete(ctx context.Context, id uint) error {
 	if _, err := s.deviceRepo.FindByID(ctx, id); err != nil {
 		return apperr.Wrap(apperr.ErrDeviceNotFound, "设备不存在")
 	}
-	return s.deviceRepo.Delete(ctx, id)
+	if err := s.deviceRepo.Delete(ctx, id); err != nil {
+		return err
+	}
+	s.wake()
+	return nil
 }
 
 func (s *deviceServiceImpl) TriggerBackup(ctx context.Context, deviceID uint) (*model.BackupTask, error) {
@@ -247,9 +261,7 @@ func (s *deviceServiceImpl) TriggerBackup(ctx context.Context, deviceID uint) (*
 	if err := s.backupTaskRepo.Create(ctx, task); err != nil {
 		return nil, err
 	}
-	device.LastBackupStatus = string(model.BackupStatusPending)
-	device.Group = nil
-	if err := s.deviceRepo.Update(ctx, device); err != nil {
+	if err := s.deviceRepo.UpdateBackupState(ctx, device.ID, repository.BackupStateUpdate{Status: string(task.Status)}); err != nil {
 		return nil, err
 	}
 	return task, nil
@@ -263,7 +275,7 @@ func (s *deviceServiceImpl) GetDeviceConfig(ctx context.Context, deviceID uint) 
 	if s.gitStore == nil {
 		return "", fmt.Errorf("Git 存储未初始化")
 	}
-	content, err := s.gitStore.ReadLatestConfig(string(device.Vendor), device.Name)
+	content, err := s.gitStore.ReadLatestConfig(device.ConfigLocation())
 	if err != nil {
 		return "", fmt.Errorf("读取设备配置失败: %w", err)
 	}
@@ -281,7 +293,8 @@ func (s *deviceServiceImpl) GetDeviceVersions(ctx context.Context, deviceID uint
 	if s.gitStore == nil {
 		return nil, fmt.Errorf("Git 存储未初始化")
 	}
-	commits, err := s.gitStore.ConfigHistory(string(device.Vendor), device.Name, limit)
+	vendor, name := device.ConfigLocation()
+	commits, err := s.gitStore.ConfigHistory(vendor, name, limit)
 	if err != nil {
 		return nil, fmt.Errorf("查询配置版本失败: %w", err)
 	}
@@ -301,7 +314,9 @@ func (s *deviceServiceImpl) GetDeviceDeviations(ctx context.Context, deviceID ui
 	if _, err := s.deviceRepo.FindByID(ctx, deviceID); err != nil {
 		return nil, 0, apperr.Wrap(apperr.ErrDeviceNotFound, "设备不存在")
 	}
-	return s.deviationRepo.FindByDeviceID(ctx, deviceID, offset, limit)
+	rows, total, err := s.deviationRepo.FindByDeviceID(ctx, deviceID, offset, limit)
+	maskDeviations(s.sanitizer, rows)
+	return rows, total, err
 }
 
 func (s *deviceServiceImpl) ListFailedDevices(ctx context.Context, offset, limit int) ([]model.Device, int64, error) {
@@ -324,10 +339,6 @@ func populateDeviceGroupName(device *model.Device) {
 
 func (s *deviceServiceImpl) maskDeviceCredentials(device *model.Device) {
 	if device.Password != "" {
-		decrypted, err := crypto.Decrypt(device.Password, s.encryptionKey)
-		if err == nil {
-			_ = decrypted
-		}
 		device.Password = "******"
 	}
 	if device.SSHKey != "" {
@@ -371,17 +382,21 @@ func (s *deviceServiceImpl) GetConfigDiff(ctx context.Context, deviceID, fromHas
 	if s.gitStore == nil {
 		return nil, fmt.Errorf("Git 存储未初始化")
 	}
-	fromContent, err := s.gitStore.ReadConfigAtRevision(string(device.Vendor), device.Name, fromHash)
+	vendor, name := device.ConfigLocation()
+	fromContent, err := s.gitStore.ReadConfigAtRevision(vendor, name, fromHash)
 	if err != nil {
 		return nil, fmt.Errorf("读取源版本配置失败: %w", err)
 	}
-	toContent, err := s.gitStore.ReadConfigAtRevision(string(device.Vendor), device.Name, toHash)
+	toContent, err := s.gitStore.ReadConfigAtRevision(vendor, name, toHash)
 	if err != nil {
 		return nil, fmt.Errorf("读取目标版本配置失败: %w", err)
 	}
 	compareResult, err := s.baselineEngine.Compare(ctx, fromContent, toContent, 0)
 	if err != nil {
 		return nil, fmt.Errorf("比对失败: %w", err)
+	}
+	if s.sanitizer != nil {
+		compareResult.DiffContent = s.sanitizer.Sanitize(compareResult.DiffContent)
 	}
 	return &model.DiffResult{
 		FromHash:     fromHash,
@@ -404,7 +419,8 @@ func (s *deviceServiceImpl) GetLatestDiff(ctx context.Context, deviceID string) 
 	if s.gitStore == nil {
 		return nil, fmt.Errorf("Git 存储未初始化")
 	}
-	commits, err := s.gitStore.ConfigHistory(string(device.Vendor), device.Name, 2)
+	vendor, name := device.ConfigLocation()
+	commits, err := s.gitStore.ConfigHistory(vendor, name, 2)
 	if err != nil {
 		return nil, fmt.Errorf("查询配置历史失败: %w", err)
 	}
@@ -418,6 +434,7 @@ func (s *deviceServiceImpl) GetLatestDiff(ctx context.Context, deviceID string) 
 
 func (s *deviceServiceImpl) ImportDevices(ctx context.Context, csvData []byte) (*model.ImportResult, error) {
 	reader := csv.NewReader(bytes.NewReader(csvData))
+	reader.FieldsPerRecord = -1
 	records, err := reader.ReadAll()
 	if err != nil {
 		return nil, fmt.Errorf("解析 CSV 失败: %w", err)
@@ -426,6 +443,20 @@ func (s *deviceServiceImpl) ImportDevices(ctx context.Context, csvData []byte) (
 		return nil, fmt.Errorf("CSV 文件为空或缺少数据行")
 	}
 	result := &model.ImportResult{Total: len(records) - 1}
+	// The original nine fields remain positional. Additional policy fields
+	// are opt-in by header so older files still import with the same defaults.
+	columns := make(map[string]int)
+	for i, column := range records[0] {
+		if i >= 9 {
+			columns[strings.ToLower(strings.TrimSpace(column))] = i
+		}
+	}
+	extra := func(row []string, key string) string {
+		if i, ok := columns[key]; ok && i < len(row) {
+			return strings.TrimSpace(row[i])
+		}
+		return ""
+	}
 
 	// Load the group name→ID map once per import instead of once per CSV row.
 	groupByName := make(map[string]uint)
@@ -458,8 +489,37 @@ func (s *deviceServiceImpl) ImportDevices(ctx context.Context, csvData []byte) (
 		protocol := strings.TrimSpace(record[4])
 		portStr := strings.TrimSpace(record[5])
 		username := strings.TrimSpace(record[6])
-		password := strings.TrimSpace(record[7])
+		password := record[7]
 		groupName := strings.TrimSpace(record[8])
+		mode := model.CollectionMode(extra(record, "collection_mode"))
+		interval := extra(record, "backup_interval")
+		enabled := true
+		if v := extra(record, "enabled"); v != "" {
+			enabled, err = strconv.ParseBool(v)
+			if err != nil {
+				result.Failed++
+				result.Errors = append(result.Errors, model.ImportError{Row: row, Name: name, Reason: "enabled 应为 true 或 false"})
+				continue
+			}
+		}
+
+		reason := ""
+		if err := validateStorageName("设备名称", name); err != nil {
+			reason = err.Error()
+		} else if net.ParseIP(ip) == nil {
+			reason = "IP 格式错误"
+		} else if modelVal == "" {
+			reason = "型号不能为空"
+		} else if prior, _ := s.deviceRepo.FindByName(ctx, name); prior != nil {
+			reason = "设备名称已存在"
+		} else if prior, _ := s.deviceRepo.FindByIP(ctx, ip); prior != nil {
+			reason = "设备 IP 已存在"
+		}
+		if reason != "" {
+			result.Failed++
+			result.Errors = append(result.Errors, model.ImportError{Row: row, Name: name, Reason: reason})
+			continue
+		}
 
 		port, err := strconv.Atoi(portStr)
 		if err != nil || port < 1 || port > 65535 {
@@ -523,6 +583,14 @@ func (s *deviceServiceImpl) ImportDevices(ctx context.Context, csvData []byte) (
 			Password:         password,
 			GroupID:          groupID,
 			LastBackupStatus: "never",
+			Enabled:          enabled,
+			CollectionMode:   mode,
+			BackupInterval:   interval,
+		}
+		if err := normalizeCollectionMode(device); err != nil {
+			result.Failed++
+			result.Errors = append(result.Errors, model.ImportError{Row: row, Name: name, Reason: err.Error()})
+			continue
 		}
 		if device.Password != "" {
 			encrypted, err := crypto.Encrypt(device.Password, s.encryptionKey)
@@ -537,19 +605,6 @@ func (s *deviceServiceImpl) ImportDevices(ctx context.Context, csvData []byte) (
 			}
 			device.Password = encrypted
 		}
-		if device.EnablePassword != "" {
-			encrypted, err := crypto.Encrypt(device.EnablePassword, s.encryptionKey)
-			if err != nil {
-				result.Failed++
-				result.Errors = append(result.Errors, model.ImportError{
-					Row:    row,
-					Name:   name,
-					Reason: fmt.Sprintf("加密Enable密码失败: %v", err),
-				})
-				continue
-			}
-			device.EnablePassword = encrypted
-		}
 		if err := s.deviceRepo.Create(ctx, device); err != nil {
 			result.Failed++
 			result.Errors = append(result.Errors, model.ImportError{
@@ -561,36 +616,35 @@ func (s *deviceServiceImpl) ImportDevices(ctx context.Context, csvData []byte) (
 		}
 		result.Success++
 	}
+	if result.Success > 0 {
+		s.wake()
+	}
 	return result, nil
 }
 
 func (s *deviceServiceImpl) ExportDevices(ctx context.Context) ([]byte, error) {
-	devices, _, err := s.deviceRepo.List(ctx, nil, nil, nil, nil, 0, 10000)
-	if err != nil {
-		return nil, fmt.Errorf("查询设备列表失败: %w", err)
-	}
 	var buf bytes.Buffer
 	writer := csv.NewWriter(&buf)
-	writer.Write([]string{"name", "ip", "vendor", "model", "protocol", "port", "username", "password", "group_name"})
-	for _, d := range devices {
-		groupName := ""
-		if d.Group != nil {
-			groupName = d.Group.Name
+	writer.Write([]string{"name", "ip", "vendor", "model", "protocol", "port", "username", "password", "group_name", "collection_mode", "backup_interval", "enabled"})
+	for offset := 0; ; {
+		devices, total, err := s.deviceRepo.List(ctx, nil, nil, nil, nil, offset, 500)
+		if err != nil {
+			return nil, fmt.Errorf("查询设备列表失败: %w", err)
 		}
-		writer.Write([]string{
-			d.Name,
-			d.IP,
-			string(d.Vendor),
-			string(d.Model),
-			string(d.Protocol),
-			strconv.Itoa(d.Port),
-			d.Username,
-			"",
-			groupName,
-		})
+		for _, d := range devices {
+			groupName := ""
+			if d.Group != nil {
+				groupName = d.Group.Name
+			}
+			writer.Write([]string{d.Name, d.IP, string(d.Vendor), string(d.Model), string(d.Protocol), strconv.Itoa(d.Port), d.Username, "", groupName, string(d.CollectionMode), d.BackupInterval, strconv.FormatBool(d.Enabled)})
+		}
+		offset += len(devices)
+		if len(devices) == 0 || int64(offset) >= total {
+			break
+		}
 	}
 	writer.Flush()
-	return buf.Bytes(), nil
+	return buf.Bytes(), writer.Error()
 }
 
 func (s *deviceServiceImpl) EnableDevice(ctx context.Context, id uint) error {
@@ -600,7 +654,11 @@ func (s *deviceServiceImpl) EnableDevice(ctx context.Context, id uint) error {
 	}
 	device.Enabled = true
 	device.Group = nil
-	return s.deviceRepo.Update(ctx, device)
+	if err := s.deviceRepo.Update(ctx, device); err != nil {
+		return err
+	}
+	s.wake()
+	return nil
 }
 
 func (s *deviceServiceImpl) DisableDevice(ctx context.Context, id uint) error {
@@ -610,7 +668,11 @@ func (s *deviceServiceImpl) DisableDevice(ctx context.Context, id uint) error {
 	}
 	device.Enabled = false
 	device.Group = nil
-	return s.deviceRepo.Update(ctx, device)
+	if err := s.deviceRepo.Update(ctx, device); err != nil {
+		return err
+	}
+	s.wake()
+	return nil
 }
 
 // normalizeCollectionMode defaults an empty collection mode to pull and rejects
@@ -621,6 +683,20 @@ func normalizeCollectionMode(device *model.Device) error {
 	}
 	if !device.CollectionMode.IsValid() {
 		return fmt.Errorf("无效的采集方式，支持: pull, sftp_push")
+	}
+	device.BackupInterval = strings.TrimSpace(device.BackupInterval)
+	if device.BackupInterval != "" {
+		if _, err := config.BackupInterval(device.BackupInterval); err != nil {
+			return err
+		}
+	}
+	if device.IsPullable() {
+		if strings.TrimSpace(device.Username) == "" {
+			return fmt.Errorf("拉取模式需要提供用户名")
+		}
+		if device.Password == "" && (device.Protocol != model.ConnProtocolSSH || device.SSHKey == "") {
+			return fmt.Errorf("拉取模式需要提供密码或 SSH 私钥")
+		}
 	}
 	return nil
 }

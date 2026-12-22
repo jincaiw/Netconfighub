@@ -43,7 +43,7 @@ func (r *deviationRepoImpl) List(ctx context.Context, baselineID *uint, offset, 
 	if baselineID != nil {
 		findQuery = findQuery.Where("baseline_id = ?", *baselineID)
 	}
-	if err := findQuery.Preload("BackupTask.Device").Preload("Baseline").Offset(offset).Limit(limit).Order("detected_at DESC").Find(&deviations).Error; err != nil {
+	if err := findQuery.Preload("BackupTask.Device").Preload("Baseline").Offset(offset).Limit(limit).Order(newestFirst(r.db, "detected_at")).Find(&deviations).Error; err != nil {
 		return nil, 0, err
 	}
 
@@ -62,7 +62,7 @@ func (r *deviationRepoImpl) FindByDeviceID(ctx context.Context, deviceID uint, o
 	}
 
 	findQuery := r.db.WithContext(ctx).Model(&model.Deviation{}).Where("backup_task_id IN (?)", subQuery)
-	if err := findQuery.Preload("BackupTask.Device").Preload("Baseline").Offset(offset).Limit(limit).Order("detected_at DESC").Find(&deviations).Error; err != nil {
+	if err := findQuery.Preload("BackupTask.Device").Preload("Baseline").Offset(offset).Limit(limit).Order(newestFirst(r.db, "detected_at")).Find(&deviations).Error; err != nil {
 		return nil, 0, err
 	}
 
@@ -81,7 +81,7 @@ func (r *deviationRepoImpl) FindByDeviceIDAndBaselineID(ctx context.Context, dev
 	}
 
 	findQuery := r.db.WithContext(ctx).Model(&model.Deviation{}).Where("backup_task_id IN (?)", subQuery).Where("baseline_id = ?", baselineID)
-	if err := findQuery.Preload("BackupTask.Device").Preload("Baseline").Offset(offset).Limit(limit).Order("detected_at DESC").Find(&deviations).Error; err != nil {
+	if err := findQuery.Preload("BackupTask.Device").Preload("Baseline").Offset(offset).Limit(limit).Order(newestFirst(r.db, "detected_at")).Find(&deviations).Error; err != nil {
 		return nil, 0, err
 	}
 

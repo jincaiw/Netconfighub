@@ -217,3 +217,39 @@ func TestSftpExplicitPathsSurviveDataDirOverride(t *testing.T) {
 		t.Errorf("staging_dir = %q, want /custom/staging", cfg.Sftp.StagingDir)
 	}
 }
+
+func TestTimingValidation(t *testing.T) {
+	for _, invalid := range []string{"scheduler:\n  default_interval: 0s", "scheduler:\n  retry_delay: -1s", "scheduler:\n  task_timeout: invalid", "scheduler:\n  worker_pool_size: -5", "scheduler:\n  history_retention_days: -1", "server:\n  jwt_expire_hours: -1", "database:\n  conn_max_lifetime: 0s", "sftp:\n  enabled: true\n  session_timeout: 0s", "sftp:\n  enabled: true\n  idle_timeout: -5h"} {
+		path := filepath.Join(t.TempDir(), "config.yaml")
+		if err := os.WriteFile(path, []byte(invalid), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := LoadConfig(path, false); err == nil {
+			t.Errorf("accepted %q", invalid)
+		}
+	}
+	for _, interval := range []string{"1s", "15m", "2h30m", "168h"} {
+		if _, err := BackupInterval(interval); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, interval := range []string{"500ms", "", "-1h", "0", "1day"} {
+		if _, err := BackupInterval(interval); err == nil {
+			t.Errorf("accepted interval %q", interval)
+		}
+	}
+}
+
+func TestProductionSSHTrustAndListenerAddresses(t *testing.T) {
+	t.Setenv("NCH_ENV", "production")
+	t.Setenv("NCH_SSH_ALLOW_INSECURE", "true")
+	if err := ValidateProduction(&Config{}); err == nil || !strings.Contains(err.Error(), "NCH_SSH_ALLOW_INSECURE") {
+		t.Fatal("production trust bypass enabled", err)
+	}
+	if got := (&SftpConfig{Host: "::1", Port: 2022}).Addr(); got != "[::1]:2022" {
+		t.Fatal(got)
+	}
+	if got := (&ServerConfig{Host: "::1", Port: 8080}).Addr(); got != "[::1]:8080" {
+		t.Fatal(got)
+	}
+}

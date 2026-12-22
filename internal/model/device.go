@@ -75,6 +75,10 @@ func (m CollectionMode) IsValid() bool {
 }
 
 type Device struct {
+	// The Git location stays fixed across display-name and vendor edits.
+	// Existing installations without metadata use the original vendor/name.
+	ConfigVendor      string         `gorm:"size:32" json:"-"`
+	ConfigDevice      string         `gorm:"size:128" json:"-"`
 	ID                uint           `gorm:"primarykey" json:"id"`
 	Name              string         `gorm:"size:128;not null" json:"name"`
 	IP                string         `gorm:"size:64;not null;column:ip" json:"ip"`
@@ -99,6 +103,13 @@ type Device struct {
 	CreatedAt         time.Time      `json:"created_at"`
 	UpdatedAt         time.Time      `json:"updated_at"`
 	DeletedAt         gorm.DeletedAt `gorm:"index" json:"-"`
+}
+
+func (d Device) ConfigLocation() (string, string) {
+	if d.ConfigVendor != "" && d.ConfigDevice != "" {
+		return d.ConfigVendor, d.ConfigDevice
+	}
+	return string(d.Vendor), d.Name
 }
 
 func (Device) TableName() string {

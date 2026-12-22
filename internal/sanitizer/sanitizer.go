@@ -2,9 +2,11 @@ package sanitizer
 
 import (
 	"regexp"
+	"sync"
 )
 
 type Sanitizer struct {
+	mu       sync.RWMutex
 	patterns []*SanitizePattern
 }
 
@@ -75,9 +77,21 @@ func NewSanitizer(config SanitizeConfig) *Sanitizer {
 	return s
 }
 
+// Replace the entire immutable pattern set at once. In-flight reads finish
+// using the previous policy without blocking a configuration change.
+func (s *Sanitizer) Update(config SanitizeConfig) {
+	next := NewSanitizer(config)
+	s.mu.Lock()
+	s.patterns = next.patterns
+	s.mu.Unlock()
+}
+
 func (s *Sanitizer) Sanitize(content string) string {
+	s.mu.RLock()
+	patterns := s.patterns
+	s.mu.RUnlock()
 	result := content
-	for _, p := range s.patterns {
+	for _, p := range patterns {
 		result = p.Regex.ReplaceAllString(result, p.Replace)
 	}
 	return result

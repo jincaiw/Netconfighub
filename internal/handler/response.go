@@ -1,6 +1,8 @@
 package handler
 
 import (
+	"context"
+	"errors"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
@@ -76,6 +78,16 @@ func Unauthorized(c *gin.Context, msg string) {
 	Error(c, http.StatusUnauthorized, ErrCodeUnauthorized, msg)
 }
 
-func DatabaseError(c *gin.Context, msg string) {
+func DatabaseError(c *gin.Context, err error, msg string) {
+	// A browser switching pages closes in-flight requests. Record a client
+	// disconnect in the access log without writing a misleading database error.
+	if errors.Is(err, context.Canceled) && c.Request != nil && c.Request.Context().Err() == context.Canceled {
+		c.AbortWithStatus(499)
+		return
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		Error(c, http.StatusGatewayTimeout, ErrCodeDatabase, "数据库操作超时")
+		return
+	}
 	Error(c, http.StatusInternalServerError, ErrCodeDatabase, msg)
 }

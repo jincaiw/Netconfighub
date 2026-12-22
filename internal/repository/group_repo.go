@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/netconfighub/netconfighub/internal/model"
 	"gorm.io/gorm"
@@ -39,7 +40,7 @@ func (r *groupRepoImpl) List(ctx context.Context, offset, limit int) ([]model.Gr
 	if limit <= 0 || limit > maxGroupLookupCap {
 		limit = maxGroupLookupCap
 	}
-	if err := r.db.WithContext(ctx).Offset(offset).Limit(limit).Find(&groups).Error; err != nil {
+	if err := r.db.WithContext(ctx).Order("id").Offset(offset).Limit(limit).Find(&groups).Error; err != nil {
 		return nil, 0, err
 	}
 	return groups, total, nil
@@ -63,5 +64,21 @@ func (r *groupRepoImpl) Update(ctx context.Context, group *model.Group) error {
 }
 
 func (r *groupRepoImpl) Delete(ctx context.Context, id uint) error {
-	return r.db.WithContext(ctx).Delete(&model.Group{}, id).Error
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var count int64
+		if err := tx.Model(&model.Baseline{}).Where("group_id = ?", id).Count(&count).Error; err != nil {
+			return fmt.Errorf("检查分组基线失败")
+		}
+		if count != 0 {
+			return fmt.Errorf("分组存在关联基线，无法删除")
+		}
+		// A soft-deleted device may still reference the group via a foreign key.
+		if err := tx.Unscoped().Model(&model.Device{}).Where("group_id = ? AND deleted_at IS NOT NULL", id).UpdateColumn("group_id", nil).Error; err != nil {
+			return fmt.Errorf("清理已删除设备的分组关联失败")
+		}
+		if err := tx.Delete(&model.Group{}, id).Error; err != nil {
+			return fmt.Errorf("分组仍在使用，无法删除")
+		}
+		return nil
+	})
 }

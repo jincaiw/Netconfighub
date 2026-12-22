@@ -2,6 +2,9 @@ package repository
 
 import (
 	"context"
+	"encoding/json"
+	"slices"
+	"strings"
 
 	"github.com/netconfighub/netconfighub/internal/model"
 	"gorm.io/gorm"
@@ -42,7 +45,7 @@ func (r *hookRepoImpl) List(ctx context.Context, offset, limit int) ([]model.Hoo
 	if err := r.db.WithContext(ctx).Model(&model.Hook{}).Count(&total).Error; err != nil {
 		return nil, 0, err
 	}
-	if err := r.db.WithContext(ctx).Offset(offset).Limit(limit).Order("created_at DESC").Find(&hooks).Error; err != nil {
+	if err := r.db.WithContext(ctx).Offset(offset).Limit(limit).Order(newestFirst(r.db, "created_at")).Find(&hooks).Error; err != nil {
 		return nil, 0, err
 	}
 	return hooks, total, nil
@@ -58,8 +61,19 @@ func (r *hookRepoImpl) Delete(ctx context.Context, id uint) error {
 
 func (r *hookRepoImpl) FindEnabledByEvent(ctx context.Context, event string) ([]model.Hook, error) {
 	var hooks []model.Hook
-	if err := r.db.WithContext(ctx).Where("enabled = ? AND events LIKE ?", true, "%"+event+"%").Find(&hooks).Error; err != nil {
+	if err := r.db.WithContext(ctx).Where("enabled = ?", true).Find(&hooks).Error; err != nil {
 		return nil, err
 	}
-	return hooks, nil
+	// Match whole event names. SQL LIKE treated each underscore as a wildcard.
+	matched := hooks[:0]
+	for _, hook := range hooks {
+		var names []string
+		if json.Unmarshal([]byte(hook.Events), &names) != nil {
+			names = strings.Split(hook.Events, ",")
+		}
+		if slices.ContainsFunc(names, func(name string) bool { return strings.TrimSpace(name) == event }) {
+			matched = append(matched, hook)
+		}
+	}
+	return matched, nil
 }

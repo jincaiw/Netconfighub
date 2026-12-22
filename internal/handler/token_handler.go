@@ -1,7 +1,10 @@
 package handler
 
 import (
+	"errors"
+	"github.com/netconfighub/netconfighub/internal/service"
 	"strconv"
+	"time"
 
 	"github.com/gin-gonic/gin"
 )
@@ -32,7 +35,7 @@ func (r *Router) listTokens(c *gin.Context) {
 
 	tokens, err := r.tokenService.List(c.Request.Context(), uid)
 	if err != nil {
-		DatabaseError(c, "查询 Token 列表失败")
+		DatabaseError(c, err, "查询 Token 列表失败")
 		return
 	}
 	Success(c, tokens)
@@ -58,7 +61,11 @@ func (r *Router) createToken(c *gin.Context) {
 
 	token, rawToken, err := r.tokenService.Create(c.Request.Context(), uid, req.Name, req.ExpiresAt)
 	if err != nil {
-		DatabaseError(c, "创建 Token 失败")
+		if errors.Is(err, service.ErrInvalidToken) {
+			BadRequest(c, err.Error())
+			return
+		}
+		DatabaseError(c, err, "创建 Token 失败")
 		return
 	}
 
@@ -68,7 +75,7 @@ func (r *Router) createToken(c *gin.Context) {
 		Token: rawToken,
 	}
 	if token.ExpiresAt != nil {
-		resp.ExpiresAt = token.ExpiresAt.Format("2006-01-02T15:04:05Z07:00")
+		resp.ExpiresAt = token.ExpiresAt.Format(time.RFC3339Nano)
 	}
 
 	r.auditLog(c, "create", "token", token.ID, "创建 Token: "+req.Name)
@@ -95,7 +102,7 @@ func (r *Router) deleteToken(c *gin.Context) {
 	}
 
 	if err := r.tokenService.Delete(c.Request.Context(), uint(id), uid); err != nil {
-		DatabaseError(c, "删除 Token 失败")
+		DatabaseError(c, err, "删除 Token 失败")
 		return
 	}
 

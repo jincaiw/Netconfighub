@@ -102,7 +102,9 @@ func New(cfg config.SftpConfig, verifier CredentialVerifier, sink UploadSink) (*
 		MaxAuthTries:  3,
 		ServerVersion: "SSH-2.0-NetConfigHub-SFTP",
 	}
-	sshConfig.AddHostKey(signer)
+	if signer != nil {
+		sshConfig.AddHostKey(signer)
+	}
 	sshConfig.PasswordCallback = s.passwordCallback
 	s.sshConfig = sshConfig
 
@@ -117,7 +119,7 @@ func (s *Server) Fingerprint() string {
 
 // Addr returns the configured listen address.
 func (s *Server) Addr() string {
-	return fmt.Sprintf("%s:%d", s.cfg.Host, s.cfg.Port)
+	return s.cfg.Addr()
 }
 
 func (s *Server) passwordCallback(conn ssh.ConnMetadata, password []byte) (*ssh.Permissions, error) {
@@ -162,10 +164,14 @@ func (s *Server) Start() error {
 		ln.Close()
 		return fmt.Errorf("SFTP 服务正在停止")
 	}
+	if s.listener != nil {
+		s.mu.Unlock()
+		ln.Close()
+		return fmt.Errorf("SFTP 服务已启动")
+	}
 	s.listener = ln
-	s.mu.Unlock()
-
 	s.wg.Add(1)
+	s.mu.Unlock()
 	go s.acceptLoop(ln)
 
 	log.Printf("SFTP 服务启动，监听地址: %s，主机密钥指纹: %s", s.Addr(), s.Fingerprint())
@@ -174,6 +180,13 @@ func (s *Server) Start() error {
 
 func (s *Server) acceptLoop(ln net.Listener) {
 	defer s.wg.Done()
+	defer func() {
+		s.mu.Lock()
+		if s.listener == ln {
+			s.listener = nil
+		}
+		s.mu.Unlock()
+	}()
 	for {
 		conn, err := ln.Accept()
 		if err != nil {
@@ -274,7 +287,7 @@ func (s *Server) Status() Status {
 	}
 
 	return Status{
-		Enabled:     s.cfg.Enabled,
+		Enabled:     s.cfg.Enabled && addr != "",
 		ListenAddr:  addr,
 		Fingerprint: s.Fingerprint(),
 		ActiveConns: active,

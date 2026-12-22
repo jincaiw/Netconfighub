@@ -27,7 +27,7 @@ func (r *auditLogRepoImpl) List(ctx context.Context, offset, limit int) ([]model
 		return nil, 0, err
 	}
 
-	if err := r.db.WithContext(ctx).Offset(offset).Limit(limit).Order("created_at DESC").Find(&logs).Error; err != nil {
+	if err := r.db.WithContext(ctx).Offset(offset).Limit(limit).Order(newestFirst(r.db, "created_at")).Find(&logs).Error; err != nil {
 		return nil, 0, err
 	}
 

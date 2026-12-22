@@ -18,3 +18,11 @@ web/playwright-report
 artifacts
 .agents
 netconfighub
+web/dist
+web/.vite
+
+# Local deployment secrets
+.env
+.env.*
+!.env.example
+nch.env

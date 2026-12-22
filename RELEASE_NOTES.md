@@ -1,5 +1,40 @@
 # Release Notes
 
+## v0.1.11
+
+本版统一使用 React 控制台，修复备份调度、历史版本读取、跨时区统计和设备上传归档问题。
+
+### 主要更新
+
+- 恢复设备详情、配置版本与差异下载、基线偏差、SFTP 账号和归档记录。修复“新增基线”无响应，移除侧栏重复分组标题，调整折叠、移动导航和全局搜索的键盘交互。
+- 手动、分组和定时备份共用调度逻辑。设备间隔修改后重新计算到期时间，重试期限持久化，主机密钥和凭据配置错误会给出明确提示。
+- 固定历史任务对应的 Git 版本，避免改名、同名设备和重复配置导致历史错读。SFTP 区分接收与归档，支持中断恢复并阻止旧上传覆盖新配置。
+- 仪表盘按浏览器时区汇总最近 30 个自然日的成功率及 7 日趋势。修复跨日、夏令时、令牌到期、历史排序与清理边界。
+- 完善设备 CSV 导入导出、运行时脱敏、禁用 Hook、通知投递、会话撤销和多标签退出。删除旧 Vue/TDesign 源码和依赖。
+- 更新双语安装说明、控制台截图、隔离测试脚本及[技术架构和升级指南](https://github.com/jincaiw/Netconfighub/blob/v0.1.11/docs/architecture.zh-CN.md)。
+
+### 升级前请阅读
+
+- **启用过 git-crypt 的部署请检查历史配置。** 旧版本可能将明文写入工作目录和 Git 提交。新版使用 git-crypt 过滤器处理配置，下一次成功归档会写入受保护版本。过去的提交、克隆和副本仍可能包含明文。请限制访问，评估是否需要轮换凭据并单独处理旧历史。
+- 先停止写入，备份数据库、Git 仓库、SFTP 暂存目录、配置及密钥。沿用原 `NCH_ENCRYPTION_KEY`。默认启动自动迁移，关闭自动迁移时请先按指南更新表结构。
+- 默认清理超过 30 天且超出每台设备保留条数的未关联终态任务。需完整保留历史时，在首次启动前配置 `scheduler.history_retention_days: 0`。SSH 采集需通过 `NCH_SSH_KNOWN_HOSTS` 指定已核实的主机密钥文件。
+
+### 回归验证
+
+- Go 竞态检测、`go vet`、前端类型检查、构建和 lint 通过。可选 git-crypt 读写和提交签名在独立容器验证。
+- Chromium + SQLite 与 Chrome + MySQL 分别通过 39 项端到端用例，两组均覆盖 89 条已注册 API 的成功响应，无意外 5xx。完成 v0.1.10 数据升级演练。
+- 使用本机模拟的 Cisco IOS、华为 VRP、H3C Comware、锐捷 RG-OS 终端及本地 SFTP、Webhook、SMTP 测试服务。具体设备型号和生产通知目标仍需现场验证。
+
+### Linux amd64
+
+下载 `netconfighub-v0.1.11-linux-amd64.tar.gz` 及同名 `.sha256` 文件，在同一目录运行以下命令。
+
+```bash
+sha256sum -c netconfighub-v0.1.11-linux-amd64.tar.gz.sha256
+tar -xzf netconfighub-v0.1.11-linux-amd64.tar.gz
+./netconfighub-v0.1.11-linux-amd64/netconfighub -version
+```
+
 ## v0.1.10
 
 Sidebar border alignment fix.

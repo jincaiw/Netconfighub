@@ -30,15 +30,18 @@ func (r *Router) listAlerts(c *gin.Context) {
 
 	var deviceID *uint
 	if d := c.Query("device_id"); d != "" {
-		if id, err := strconv.ParseUint(d, 10, 64); err == nil {
+		if id, err := strconv.ParseUint(d, 10, 64); err == nil && id > 0 {
 			uid := uint(id)
 			deviceID = &uid
+		} else {
+			BadRequest(c, "无效的设备 ID")
+			return
 		}
 	}
 
 	alerts, total, err := r.alertService.List(c.Request.Context(), alertType, severity, deviceID, offset, pageSize)
 	if err != nil {
-		DatabaseError(c, "查询告警列表失败")
+		DatabaseError(c, err, "查询告警列表失败")
 		return
 	}
 	PageResult(c, alerts, total, page, pageSize)
@@ -47,7 +50,7 @@ func (r *Router) listAlerts(c *gin.Context) {
 func (r *Router) countUnreadAlerts(c *gin.Context) {
 	count, err := r.alertService.CountUnread(c.Request.Context())
 	if err != nil {
-		DatabaseError(c, "查询未读告警数失败")
+		DatabaseError(c, err, "查询未读告警数失败")
 		return
 	}
 	Success(c, gin.H{"count": count})
@@ -64,14 +67,16 @@ func (r *Router) markAlertAsRead(c *gin.Context) {
 		Error(c, http.StatusNotFound, 404, "告警不存在")
 		return
 	}
+	r.auditLog(c, "read", "alert", uint(id), "标记告警已读")
 	Success(c, nil)
 }
 
 func (r *Router) markAllAlertsAsRead(c *gin.Context) {
 	if err := r.alertService.MarkAllAsRead(c.Request.Context()); err != nil {
-		DatabaseError(c, "标记全部已读失败")
+		DatabaseError(c, err, "标记全部已读失败")
 		return
 	}
+	r.auditLog(c, "read_all", "alert", 0, "全部告警已读")
 	Success(c, nil)
 }
 
@@ -85,5 +90,6 @@ func (r *Router) deleteAlert(c *gin.Context) {
 		Error(c, http.StatusNotFound, 404, "告警不存在")
 		return
 	}
+	r.auditLog(c, "delete", "alert", uint(id), "删除告警")
 	Success(c, nil)
 }

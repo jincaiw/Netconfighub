@@ -1,6 +1,7 @@
 package scheduler
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"sync"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/netconfighub/netconfighub/internal/apperr"
 	"github.com/netconfighub/netconfighub/internal/config"
+	"github.com/netconfighub/netconfighub/internal/model"
 )
 
 func TestSchedulerStartStop(t *testing.T) {
@@ -179,6 +181,30 @@ func TestClassifyErrorTyped(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			if got := classifyError(tt.err); got != tt.want {
 				t.Errorf("classifyError(%v) = %q, want %q", tt.err, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestConnectionAndPromptTimeoutStatus(t *testing.T) {
+	for _, tc := range []struct {
+		kind   error
+		status model.BackupStatus
+		label  string
+	}{
+		{apperr.ErrConnectTimeout, model.BackupStatusTimeout, "connect_timeout"},
+		{apperr.ErrPromptTimeout, model.BackupStatusTimeout, "prompt_timeout"},
+		{apperr.ErrConnectFailed, model.BackupStatusFailed, "connect_failed"},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			db := newIngestPathTestDB(t)
+			s := newIngestPathScheduler(t, db, nil, "")
+			d := createIngestPathDevice(t, db)
+			task := createIngestPathTask(t, db, d.ID)
+			task.MaxRetries = 1
+			s.handleBackupFailure(context.Background(), task, d, tc.kind)
+			if task.Status != tc.status || task.ErrorType != tc.label {
+				t.Fatal(task.Status, task.ErrorType)
 			}
 		})
 	}

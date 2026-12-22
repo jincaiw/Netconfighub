@@ -1,31 +1,43 @@
 import { defineConfig } from '@playwright/test'
+import { randomBytes } from 'node:crypto'
 
-// The Go webServer and the test workers share one bootstrap password so E2E
-// stays deterministic after the literal admin/admin fallback was removed.
-const e2eAdminPassword = process.env.NCH_ADMIN_PASSWORD || 'nch-e2e-admin-2024!'
-process.env.NCH_ADMIN_PASSWORD = e2eAdminPassword
-
+const embedded = process.env.NCH_E2E_EMBEDDED === '1'
+const origin = 'http://127.0.0.1:18080'
+const password = process.env.NCH_E2E_PASSWORD || randomBytes(20).toString('hex')
+process.env.NCH_E2E_PASSWORD = password
 export default defineConfig({
   testDir: './e2e',
+  workers: 1,
   timeout: 30000,
-  retries: 1,
+  retries: 0,
   use: {
-    baseURL: 'http://127.0.0.1:13100',
-    trace: 'on-first-retry',
+    channel: process.env.NCH_E2E_CHANNEL || undefined,
+    baseURL: embedded ? origin : 'http://127.0.0.1:13100',
+    trace: 'retain-on-failure',
+    locale: 'zh-CN',
+    timezoneId: 'Asia/Shanghai',
   },
   webServer: [
     {
-      command: 'cd .. && rm -f /tmp/netconfighub-e2e.db && rm -rf /tmp/netconfighub-e2e-configs && NCH_CONFIG_PATH=configs/config.e2e.yaml go run cmd/api/main.go',
-      env: { ...process.env, NCH_ADMIN_PASSWORD: e2eAdminPassword } as Record<string, string>,
-      port: 18080,
+      command: 'sh e2e/start-api.sh',
+      env: { NCH_ADMIN_PASSWORD: password },
+      url: origin + '/api/v1/health',
       reuseExistingServer: false,
-      timeout: 15000,
+      gracefulShutdown: { signal: 'SIGTERM', timeout: 10000 },
+      timeout: 90000,
     },
-    {
-      command: 'NCH_API_PROXY_TARGET=http://127.0.0.1:18080 npm run dev -- --host 127.0.0.1 --port 13100',
-      port: 13100,
-      reuseExistingServer: false,
-      timeout: 15000,
-    },
+    ...(embedded
+      ? []
+      : [
+          {
+            command:
+              'NCH_API_PROXY_TARGET=' +
+              origin +
+              ' npm run dev -- --host 127.0.0.1 --port 13100 --strictPort',
+            port: 13100,
+            reuseExistingServer: false,
+            timeout: 30000,
+          },
+        ]),
   ],
 })

@@ -73,3 +73,10 @@ func (s *adminServiceImpl) Update(ctx context.Context, id uint, username string,
 func (s *adminServiceImpl) Delete(ctx context.Context, id uint) error {
 	return s.adminRepo.Delete(ctx, id)
 }
+
+func (s *adminServiceImpl) SessionValid(ctx context.Context, id uint, username string, version uint64, sessionID string) bool {
+	return s.adminRepo.SessionValid(ctx, id, username, version, sessionID)
+}
+func (s *adminServiceImpl) RevokeSession(ctx context.Context, id string, until int64) error {
+	return s.adminRepo.RevokeSession(ctx, id, until)
+}

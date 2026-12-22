@@ -84,13 +84,13 @@ func (r *Router) Setup(engine *gin.Engine) {
 		auth := api.Group("/auth")
 		{
 			auth.POST("/login", r.loginRateLimiter.Middleware(), r.login)
-			auth.POST("/logout", r.logout)
+			auth.POST("/logout", middleware.JWTAuth(r.jwtSecret, r.adminService), r.logout)
 			auth.POST("/refresh", r.refreshToken)
-			auth.PUT("/change-password", middleware.JWTAuth(r.jwtSecret), r.changePassword)
+			auth.PUT("/change-password", middleware.JWTAuth(r.jwtSecret, r.adminService), r.changePassword)
 		}
 
 		authenticated := api.Group("")
-		authenticated.Use(middleware.JWTAuth(r.jwtSecret))
+		authenticated.Use(middleware.JWTAuth(r.jwtSecret, r.adminService))
 		{
 			admins := authenticated.Group("/admins")
 			{
@@ -142,6 +142,7 @@ func (r *Router) Setup(engine *gin.Engine) {
 			{
 				backups.GET("", r.listBackups)
 				backups.GET("/history", r.listHistory)
+				backups.GET("/summary", r.backupSummary)
 				backups.GET("/:id", r.getBackup)
 				backups.GET("/:id/config", r.getBackupConfig)
 			}

@@ -1,5 +1,4 @@
 // 同步应用首屏主题，避免 deferred 模块执行前闪白（FOUC）。
-// 浅色写入空字符串，与 setting.ts / theme.spec.ts 的语义保持一致。
 // 独立文件（非内联）以满足生产 CSP script-src 'self'。
 ;(function () {
   var mode = 'auto'
@@ -15,5 +14,5 @@
   } catch (e) {
     isDark = false
   }
-  document.documentElement.setAttribute('theme-mode', isDark ? 'dark' : '')
+  document.documentElement.classList.toggle('dark', isDark)
 })()

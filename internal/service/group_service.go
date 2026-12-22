@@ -55,9 +55,7 @@ func (s *groupServiceImpl) Update(ctx context.Context, id uint, group *model.Gro
 		}
 		existing.Name = group.Name
 	}
-	if group.Description != "" {
-		existing.Description = group.Description
-	}
+	existing.Description = group.Description
 	if err := s.groupRepo.Update(ctx, existing); err != nil {
 		return nil, fmt.Errorf("更新分组失败，名称可能已存在")
 	}
@@ -91,6 +89,9 @@ func (s *groupServiceImpl) TriggerGroupBackup(ctx context.Context, groupID uint)
 	}
 	var tasks []model.BackupTask
 	for _, device := range devices {
+		if !device.IsPullable() || !device.Enabled {
+			continue
+		}
 		task := &model.BackupTask{
 			DeviceID: device.ID,
 			Status:   model.BackupStatusPending,
@@ -99,9 +100,7 @@ func (s *groupServiceImpl) TriggerGroupBackup(ctx context.Context, groupID uint)
 			return tasks, err
 		}
 		tasks = append(tasks, *task)
-		device.LastBackupStatus = string(model.BackupStatusPending)
-		device.Group = nil
-		_ = s.deviceRepo.Update(ctx, &device)
+		_ = s.deviceRepo.UpdateBackupState(ctx, device.ID, repository.BackupStateUpdate{Status: string(task.Status)})
 	}
 	return tasks, nil
 }

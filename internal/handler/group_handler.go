@@ -34,7 +34,7 @@ func (r *Router) listGroups(c *gin.Context) {
 
 	groups, total, err := r.groupService.List(c.Request.Context(), offset, pageSize)
 	if err != nil {
-		DatabaseError(c, "查询分组列表失败")
+		DatabaseError(c, err, "查询分组列表失败")
 		return
 	}
 	PageResult(c, groups, total, page, pageSize)
@@ -54,9 +54,10 @@ func (r *Router) createGroup(c *gin.Context) {
 
 	result, err := r.groupService.Create(c.Request.Context(), group)
 	if err != nil {
-		BadRequest(c, "创建分组失败")
+		BadRequest(c, err.Error())
 		return
 	}
+	r.auditLog(c, "create", "group", result.ID, "创建分组 "+result.Name)
 	Success(c, result)
 }
 
@@ -88,7 +89,11 @@ func (r *Router) updateGroup(c *gin.Context) {
 		return
 	}
 
-	group := &model.Group{}
+	group, err := r.groupService.GetByID(c.Request.Context(), uint(id))
+	if err != nil {
+		Error(c, http.StatusNotFound, 404, "分组不存在")
+		return
+	}
 	if req.Name != nil {
 		group.Name = *req.Name
 	}
@@ -98,9 +103,10 @@ func (r *Router) updateGroup(c *gin.Context) {
 
 	result, err := r.groupService.Update(c.Request.Context(), uint(id), group)
 	if err != nil {
-		BadRequest(c, "更新分组失败")
+		BadRequest(c, err.Error())
 		return
 	}
+	r.auditLog(c, "update", "group", result.ID, "更新分组 "+result.Name)
 	Success(c, result)
 }
 
@@ -119,6 +125,7 @@ func (r *Router) deleteGroup(c *gin.Context) {
 		BadRequest(c, err.Error())
 		return
 	}
+	r.auditLog(c, "delete", "group", uint(id), "删除分组")
 	Success(c, nil)
 }
 
@@ -143,7 +150,7 @@ func (r *Router) triggerGroupBackup(c *gin.Context) {
 			BadRequest(c, "分组下没有设备")
 			return
 		}
-		BadRequest(c, "提交分组备份任务失败")
+		Error(c, http.StatusConflict, 409, err.Error())
 		return
 	}
 

@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	"time"
 
 	"github.com/netconfighub/netconfighub/internal/model"
 	"gorm.io/gorm"
@@ -17,6 +18,46 @@ func NewSFTPUploadRepository(db *gorm.DB) SFTPUploadRepository {
 
 func (r *sftpUploadRepoImpl) Create(ctx context.Context, upload *model.SFTPUpload) error {
 	return r.db.WithContext(ctx).Create(upload).Error
+}
+
+// Record both halves in one transaction. A crash cannot leave an orphan
+// SFTP task which would never be picked up by the pull scheduler.
+func (r *sftpUploadRepoImpl) CreateWithTask(ctx context.Context, upload *model.SFTPUpload, task *model.BackupTask) error {
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Create(task).Error; err != nil {
+			return err
+		}
+		upload.BackupTaskID = &task.ID
+		return tx.Create(upload).Error
+	})
+}
+
+// One transfer per device is permitted. The receipt ID is the durable order
+// even when several receipts share a timestamp or the system clock moves.
+func (r *sftpUploadRepoImpl) ArchiveOrder(ctx context.Context, upload *model.SFTPUpload, now time.Time) (blocked, superseded bool, err error) {
+	db := r.db.WithContext(ctx)
+	var count int64
+	err = db.Model(&model.SFTPUpload{}).Where("device_id = ? AND id < ? AND stage IN ?", upload.DeviceID, upload.ID, []string{model.SFTPUploadStageReceived, model.SFTPUploadStageArchiving}).
+		Where("retry_at IS NULL OR retry_at <= ?", now.UTC()).Count(&count).Error
+	if err != nil || count > 0 {
+		return count > 0, false, err
+	}
+	err = db.Model(&model.SFTPUpload{}).Where("device_id = ? AND id > ?", upload.DeviceID, upload.ID).
+		Where("stage = ? OR EXISTS (SELECT 1 FROM backup_tasks WHERE id = sftp_uploads.backup_task_id AND status = ?)", model.SFTPUploadStageArchived, model.BackupStatusSuccess).
+		Count(&count).Error
+	return false, count > 0, err
+}
+
+func (r *sftpUploadRepoImpl) SkipSuperseded(ctx context.Context, upload *model.SFTPUpload, reason string) error {
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		res := tx.Model(&model.SFTPUpload{}).Where("id = ? AND stage = ?", upload.ID, model.SFTPUploadStageArchiving).Updates(map[string]any{
+			"stage": model.SFTPUploadStageRejected, "retry_at": nil, "error_type": "superseded", "failure_reason": reason})
+		if res.Error != nil || res.RowsAffected == 0 || upload.BackupTaskID == nil {
+			return res.Error
+		}
+		return tx.Model(&model.BackupTask{}).Where("id = ? AND status <> ?", *upload.BackupTaskID, model.BackupStatusSuccess).
+			Updates(map[string]any{"status": model.BackupStatusSkipped, "finished_at": time.Now(), "retry_at": nil, "error_type": "superseded", "failure_reason": reason}).Error
+	})
 }
 
 func (r *sftpUploadRepoImpl) FindByID(ctx context.Context, id uint) (*model.SFTPUpload, error) {
@@ -37,7 +78,7 @@ func (r *sftpUploadRepoImpl) ListByDevice(ctx context.Context, deviceID uint, of
 	}
 
 	findQuery := r.db.WithContext(ctx).Model(&model.SFTPUpload{}).Where("device_id = ?", deviceID)
-	if err := findQuery.Order("created_at DESC").Offset(offset).Limit(limit).Find(&uploads).Error; err != nil {
+	if err := findQuery.Order(newestFirst(r.db, "received_at")).Offset(offset).Limit(limit).Find(&uploads).Error; err != nil {
 		return nil, 0, err
 	}
 
@@ -48,7 +89,7 @@ func (r *sftpUploadRepoImpl) ListByStage(ctx context.Context, stages []string, l
 	if len(stages) == 0 {
 		return nil, nil
 	}
-	query := r.db.WithContext(ctx).Where("stage IN ?", stages).Order("created_at ASC")
+	query := r.db.WithContext(ctx).Where("stage IN ?", stages).Order("id ASC")
 	if limit > 0 {
 		query = query.Limit(limit)
 	}
@@ -76,4 +117,15 @@ func (r *sftpUploadRepoImpl) IncrementRetry(ctx context.Context, id uint) error 
 	return r.db.WithContext(ctx).Model(&model.SFTPUpload{}).
 		Where("id = ?", id).
 		UpdateColumn("retry_count", gorm.Expr("retry_count + 1")).Error
+}
+
+// ListDue is bounded and excludes delayed retries so they cannot starve a
+// fresh upload. Recovery scans run throughout the service lifetime.
+func (r *sftpUploadRepoImpl) ListDue(ctx context.Context, now time.Time, limit int) ([]model.SFTPUpload, error) {
+	var rows []model.SFTPUpload
+	err := r.db.WithContext(ctx).Select("id").
+		Where("stage IN ?", []string{model.SFTPUploadStageReceived, model.SFTPUploadStageArchiving}).
+		Where("retry_at IS NULL OR retry_at <= ?", now.UTC()).
+		Order("id ASC").Limit(limit).Find(&rows).Error
+	return rows, err
 }

@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"strconv"
 	"time"
+	_ "time/tzdata" // support calendar summaries on minimal and scratch images
 
 	"github.com/gin-gonic/gin"
 	"github.com/netconfighub/netconfighub/internal/model"
@@ -23,10 +24,12 @@ func (r *Router) listBackups(c *gin.Context) {
 	var deviceID *uint
 	if did := c.Query("device_id"); did != "" {
 		v, err := strconv.ParseUint(did, 10, 64)
-		if err == nil {
-			id := uint(v)
-			deviceID = &id
+		if err != nil || v == 0 {
+			BadRequest(c, "无效的设备 ID")
+			return
 		}
+		id := uint(v)
+		deviceID = &id
 	}
 
 	var status *model.BackupStatus
@@ -37,7 +40,7 @@ func (r *Router) listBackups(c *gin.Context) {
 
 	tasks, total, err := r.backupService.List(c.Request.Context(), deviceID, status, offset, pageSize)
 	if err != nil {
-		DatabaseError(c, "查询备份列表失败")
+		DatabaseError(c, err, "查询备份列表失败")
 		return
 	}
 	PageResult(c, tasks, total, page, pageSize)
@@ -87,8 +90,24 @@ func (r *Router) listHistory(c *gin.Context) {
 	since := time.Now().AddDate(0, 0, -days)
 	tasks, err := r.backupService.ListSince(c.Request.Context(), since, limit)
 	if err != nil {
-		DatabaseError(c, "查询备份历史失败")
+		DatabaseError(c, err, "查询备份历史失败")
 		return
 	}
 	Success(c, tasks)
+}
+
+// Compute dates using the server clock in the browser's IANA time zone.
+func (r *Router) backupSummary(c *gin.Context) {
+	zone := c.DefaultQuery("time_zone", "UTC")
+	loc, err := time.LoadLocation(zone)
+	if err != nil || zone == "" || zone == "Local" {
+		BadRequest(c, "无效的时区")
+		return
+	}
+	days, err := r.backupService.Summary(c.Request.Context(), time.Now().In(loc))
+	if err != nil {
+		DatabaseError(c, err, "查询备份统计失败")
+		return
+	}
+	Success(c, days)
 }

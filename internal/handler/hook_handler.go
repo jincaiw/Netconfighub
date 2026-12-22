@@ -21,7 +21,7 @@ func (r *Router) listHooks(c *gin.Context) {
 
 	hooks, total, err := r.hookService.List(c.Request.Context(), offset, pageSize)
 	if err != nil {
-		DatabaseError(c, "查询 Hook 列表失败")
+		DatabaseError(c, err, "查询 Hook 列表失败")
 		return
 	}
 	PageResult(c, hooks, total, page, pageSize)
@@ -92,7 +92,12 @@ func (r *Router) updateHook(c *gin.Context) {
 		BadRequest(c, "请求参数错误")
 		return
 	}
-	enabled := true
+	existing, err := r.hookService.GetByID(c.Request.Context(), uint(id))
+	if err != nil {
+		Error(c, http.StatusNotFound, 404, "Hook 不存在")
+		return
+	}
+	enabled := existing.Enabled
 	if req.Enabled != nil {
 		enabled = *req.Enabled
 	}

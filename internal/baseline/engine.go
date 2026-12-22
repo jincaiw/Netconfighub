@@ -57,8 +57,7 @@ func (e *baselineEngine) CompareWithLatest(ctx context.Context, device *model.De
 		return nil, fmt.Errorf("基线不能为空")
 	}
 
-	groupName := string(device.Vendor)
-	configContent, err := e.gitStore.ReadLatestConfig(groupName, device.Name)
+	configContent, err := e.gitStore.ReadLatestConfig(device.ConfigLocation())
 	if err != nil {
 		return nil, fmt.Errorf("读取设备最新配置失败: %w", err)
 	}

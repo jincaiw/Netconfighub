@@ -3,10 +3,11 @@ import { Page, request } from '@playwright/test'
 const API_BASE = 'http://127.0.0.1:18080/api/v1'
 
 // Injected by playwright.config.ts into both the Go webServer and test workers.
-const ADMIN_PASSWORD = process.env.NCH_ADMIN_PASSWORD || 'admin'
+const ADMIN_PASSWORD = process.env.NCH_E2E_PASSWORD!
 
 let cachedToken: string | null = null
 let cachedPassword = ''
+let cachedUsername = ''
 
 export async function login(page: Page, username = 'admin', password = ADMIN_PASSWORD) {
   await page.goto('/login')
@@ -17,7 +18,7 @@ export async function login(page: Page, username = 'admin', password = ADMIN_PAS
 }
 
 export async function getAuthToken(username = 'admin', password = ADMIN_PASSWORD): Promise<string> {
-  if (cachedToken && cachedPassword === password) {
+  if (cachedToken && cachedPassword === password && cachedUsername === username) {
     return cachedToken
   }
   const apiContext = await request.newContext()
@@ -30,9 +31,12 @@ export async function getAuthToken(username = 'admin', password = ADMIN_PASSWORD
   }
   const body = await response.json()
   await apiContext.dispose()
-  cachedToken = body.data.token
+  if (typeof body.data.token !== 'string') throw new Error('Missing token')
+  const token: string = body.data.token
+  cachedToken = token
+  cachedUsername = username
   cachedPassword = password
-  return cachedToken
+  return token
 }
 
 export async function createDevice(token: string, device: Record<string, any>) {

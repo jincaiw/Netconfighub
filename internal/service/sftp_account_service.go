@@ -6,7 +6,9 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log"
 	"strings"
+	"time"
 
 	"github.com/netconfighub/netconfighub/internal/model"
 	"github.com/netconfighub/netconfighub/internal/repository"
@@ -138,7 +140,7 @@ func (s *sftpAccountServiceImpl) Reset(ctx context.Context, deviceID uint) (*SFT
 
 	account.PasswordHash = string(hash)
 	account.Status = model.SFTPAccountStatusActive
-	if err := s.accountRepo.Update(ctx, account); err != nil {
+	if err := s.accountRepo.ResetPassword(ctx, account.ID, account.PasswordHash); err != nil {
 		return nil, fmt.Errorf("重置 SFTP 口令失败: %w", err)
 	}
 
@@ -159,8 +161,7 @@ func (s *sftpAccountServiceImpl) setStatus(ctx context.Context, deviceID uint, s
 	if err != nil || account == nil {
 		return fmt.Errorf("设备尚未创建 SFTP 账号")
 	}
-	account.Status = status
-	if err := s.accountRepo.Update(ctx, account); err != nil {
+	if err := s.accountRepo.SetStatus(ctx, account.ID, status); err != nil {
 		return fmt.Errorf("更新账号状态失败: %w", err)
 	}
 	s.auditLog(ctx, action, deviceID, fmt.Sprintf("账号 %s 状态改为 %s", account.Username, status))
@@ -219,6 +220,12 @@ func (s *sftpAccountServiceImpl) Authenticate(ctx context.Context, username, pas
 		return nil, nil, denied
 	}
 
+	now := time.Now().UTC()
+	if err := s.accountRepo.MarkUsed(ctx, account.ID, now); err != nil {
+		log.Printf("更新 SFTP 账号最近使用时间失败 [accountID=%d]: %v", account.ID, err)
+	} else {
+		account.LastUsedAt = &now
+	}
 	return device, account, nil
 }
 

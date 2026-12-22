@@ -50,7 +50,7 @@ func (r *backupTaskRepoImpl) List(ctx context.Context, deviceID *uint, status *m
 	if status != nil {
 		findQuery = findQuery.Where("status = ?", *status)
 	}
-	if err := findQuery.Preload("Device").Offset(offset).Limit(limit).Order("created_at DESC").Find(&tasks).Error; err != nil {
+	if err := findQuery.Preload("Device").Offset(offset).Limit(limit).Order(newestFirst(r.db, "created_at")).Find(&tasks).Error; err != nil {
 		return nil, 0, err
 	}
 	fillDeviceName(tasks)
@@ -59,7 +59,7 @@ func (r *backupTaskRepoImpl) List(ctx context.Context, deviceID *uint, status *m
 }
 
 func (r *backupTaskRepoImpl) Update(ctx context.Context, task *model.BackupTask) error {
-	return r.db.WithContext(ctx).Save(task).Error
+	return r.db.WithContext(ctx).Omit("Device").Save(task).Error
 }
 
 func (r *backupTaskRepoImpl) UpdateStatus(ctx context.Context, id uint, status model.BackupStatus, failureReason string, errorType string) error {
@@ -96,7 +96,7 @@ func fillDeviceName(tasks []model.BackupTask) {
 // the entire history into memory on every tick.
 func (r *backupTaskRepoImpl) FindRetryableTasks(ctx context.Context, limit int) ([]model.BackupTask, error) {
 	var tasks []model.BackupTask
-	q := r.db.WithContext(ctx).Where("status = ? AND retry_count < max_retries", model.BackupStatusRetrying).Order("id ASC")
+	q := r.db.WithContext(ctx).Where("status = ? AND source = ? AND retry_count < max_retries", model.BackupStatusRetrying, model.BackupSourcePull).Order("retry_at ASC, id ASC")
 	if limit > 0 {
 		q = q.Limit(limit)
 	}
@@ -112,11 +112,13 @@ func (r *backupTaskRepoImpl) FindRetryableTasks(ctx context.Context, limit int) 
 func (r *backupTaskRepoImpl) ClaimRetryingTask(ctx context.Context, id uint) (bool, error) {
 	now := time.Now()
 	res := r.db.WithContext(ctx).Model(&model.BackupTask{}).
-		Where("id = ? AND status = ?", id, model.BackupStatusRetrying).
+		Where("id = ? AND status = ? AND retry_count < max_retries AND source = ?", id, model.BackupStatusRetrying, model.BackupSourcePull).
+		Where("retry_at IS NULL OR retry_at <= ?", now.UTC()).
 		Updates(map[string]interface{}{
 			"status":      model.BackupStatusRunning,
 			"started_at":  now,
 			"finished_at": nil,
+			"retry_at":    nil,
 		})
 	if res.Error != nil {
 		return false, res.Error
@@ -124,12 +126,10 @@ func (r *backupTaskRepoImpl) ClaimRetryingTask(ctx context.Context, id uint) (bo
 	return res.RowsAffected == 1, nil
 }
 
-// ListSince returns tasks created at/after since (newest first), capped by limit.
-// Used by the dashboard to aggregate over a bounded, complete range instead of a
-// small sample.
 func (r *backupTaskRepoImpl) ListSince(ctx context.Context, since time.Time, limit int) ([]model.BackupTask, error) {
 	var tasks []model.BackupTask
-	q := r.db.WithContext(ctx).Where("created_at >= ?", since).Order("created_at DESC")
+	q := r.db.WithContext(ctx).Order(newestFirst(r.db, "created_at"))
+	q = q.Where(instantColumn(r.db, "created_at")+" >= ?", instantValue(r.db, since))
 	if limit > 0 {
 		q = q.Limit(limit)
 	}
@@ -140,71 +140,130 @@ func (r *backupTaskRepoImpl) ListSince(ctx context.Context, since time.Time, lim
 	return tasks, nil
 }
 
-// PruneHistory bounds backup history per device: each device keeps its most
-// recent keepSuccessPerDevice successful tasks and keepFailedPerDevice other
-// tasks; everything else is removed. This clears runaway retry/failure storms
-// (which may all be recent) that an age-only window would not remove. keepDays
-// is retained as an absolute upper age cap: rows older than keepDays that are
-// not in a device's kept sets are also removed. Returns rows removed.
-func (r *backupTaskRepoImpl) PruneHistory(ctx context.Context, keepDays int, keepSuccessPerDevice int, keepFailedPerDevice int) (int64, error) {
-	if keepSuccessPerDevice < 0 {
-		keepSuccessPerDevice = 0
+// Summary streams only the three required columns. The SQL lower bound is
+// deliberately conservative for old records written with mixed UTC offsets.
+// Go applies exact nanosecond boundaries and each day's real DST offset.
+func (r *backupTaskRepoImpl) Summary(ctx context.Context, now time.Time) ([]model.BackupDay, error) {
+	const count = 30
+	loc := now.Location()
+	// Generate Gregorian labels independently of local clock transitions.
+	// A local midnight can be skipped or mapped to the previous day.
+	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
+	start := today.AddDate(0, 0, 1-count)
+	days := make([]model.BackupDay, count)
+	index := make(map[string]int, count)
+	for i := range days {
+		days[i].Date = start.AddDate(0, 0, i).Format(time.DateOnly)
+		index[days[i].Date] = i
 	}
-	if keepFailedPerDevice < 0 {
-		keepFailedPerDevice = 0
+	lower := start.Add(-36 * time.Hour)
+	rows, err := r.db.WithContext(ctx).Model(&model.BackupTask{}).
+		Select("status, finished_at, created_at").
+		Where("status IN ?", []model.BackupStatus{model.BackupStatusSuccess, model.BackupStatusFailed, model.BackupStatusTimeout}).
+		Where("finished_at >= ? OR (finished_at IS NULL AND created_at >= ?)", lower, lower).Rows()
+	if err != nil {
+		return nil, err
 	}
-	var devIDs []uint
-	if err := r.db.WithContext(ctx).Model(&model.BackupTask{}).Distinct().Pluck("device_id", &devIDs).Error; err != nil {
-		return 0, err
-	}
-	kept := make([]uint, 0, len(devIDs)*(keepSuccessPerDevice+keepFailedPerDevice))
-	for _, d := range devIDs {
-		if keepSuccessPerDevice > 0 {
-			var ids []uint
-			if err := r.db.WithContext(ctx).Model(&model.BackupTask{}).
-				Where("device_id = ? AND status = ?", d, model.BackupStatusSuccess).
-				Order("created_at DESC").Limit(keepSuccessPerDevice).Pluck("id", &ids).Error; err != nil {
-				return 0, err
-			}
-			kept = append(kept, ids...)
+	defer rows.Close()
+	for rows.Next() {
+		var status model.BackupStatus
+		var finished *time.Time
+		var at time.Time
+		if err := rows.Scan(&status, &finished, &at); err != nil {
+			return nil, err
 		}
-		if keepFailedPerDevice > 0 {
-			var ids []uint
-			if err := r.db.WithContext(ctx).Model(&model.BackupTask{}).
-				Where("device_id = ? AND status <> ?", d, model.BackupStatusSuccess).
-				Order("created_at DESC").Limit(keepFailedPerDevice).Pluck("id", &ids).Error; err != nil {
-				return 0, err
+		if finished != nil {
+			at = *finished
+		}
+		if at.After(now) {
+			continue
+		}
+		if i, ok := index[at.In(loc).Format(time.DateOnly)]; ok {
+			if status == model.BackupStatusSuccess {
+				days[i].Success++
+			} else {
+				days[i].Failed++
 			}
-			kept = append(kept, ids...)
 		}
 	}
-	var res *gorm.DB
-	if len(kept) == 0 {
-		res = r.db.WithContext(ctx).Where("1 = 1").Delete(&model.BackupTask{})
-	} else {
-		res = r.db.WithContext(ctx).Where("id NOT IN ?", kept).Delete(&model.BackupTask{})
-	}
-	if res.Error != nil {
-		return 0, res.Error
-	}
-	return res.RowsAffected, nil
+	return days, rows.Err()
 }
 
-// FinalizeStaleTasks marks leftover non-terminal tasks (pending/running/retrying)
-// as failed. Called at startup before workers begin so stale retry artifacts from
-// a previous run do not linger as "进行中" or get re-processed indefinitely.
+// History is kept throughout the reporting window and the newest N terminal
+// rows per device are retained even after that. Only unreferenced, completed
+// jobs are eligible. A zero day setting disables automatic pruning.
+func (r *backupTaskRepoImpl) PruneHistory(ctx context.Context, keepDays, keepSuccess, keepFailed int) (int64, error) {
+	if keepDays <= 0 {
+		return 0, nil
+	}
+	db := r.db.WithContext(ctx)
+	cutoff := instantValue(db, time.Now().AddDate(0, 0, -keepDays))
+	older := instantColumn(db, "COALESCE(finished_at, created_at)") + " < ?"
+	var ids []uint
+	if err := db.Model(&model.BackupTask{}).Where(older, cutoff).Distinct().Pluck("device_id", &ids).Error; err != nil {
+		return 0, err
+	}
+	hasDeviations := db.Migrator().HasTable(&model.Deviation{})
+	hasUploads := db.Migrator().HasTable(&model.SFTPUpload{})
+	var removed int64
+	for _, id := range ids {
+		for _, set := range []struct {
+			statuses []model.BackupStatus
+			keep     int
+		}{
+			{[]model.BackupStatus{model.BackupStatusSuccess}, keepSuccess},
+			{[]model.BackupStatus{model.BackupStatusFailed, model.BackupStatusTimeout, model.BackupStatusCancelled, model.BackupStatusSkipped}, keepFailed},
+		} {
+			base := func() *gorm.DB {
+				return db.Model(&model.BackupTask{}).Where("device_id = ? AND status IN ?", id, set.statuses)
+			}
+			query := base().Where(older, cutoff)
+			if set.keep > 0 {
+				var kept []uint
+				if err := base().Order(newestFirst(r.db, "COALESCE(finished_at, created_at)")).Limit(set.keep).Pluck("id", &kept).Error; err != nil {
+					return removed, err
+				}
+				if len(kept) < set.keep {
+					continue
+				}
+				query = query.Where("id NOT IN ?", kept)
+			}
+			if hasDeviations {
+				query = query.Where("NOT EXISTS (SELECT 1 FROM deviations WHERE backup_task_id = backup_tasks.id)")
+			}
+			if hasUploads {
+				query = query.Where("NOT EXISTS (SELECT 1 FROM sftp_uploads WHERE backup_task_id = backup_tasks.id)")
+			}
+			res := query.Delete(&model.BackupTask{})
+			if res.Error != nil {
+				return removed, res.Error
+			}
+			removed += res.RowsAffected
+		}
+	}
+	return removed, nil
+}
+
+// Resume persisted retry deadlines and let the SFTP archive worker recover
+// its own queue. A pull interrupted during execution cannot be resumed.
 func (r *backupTaskRepoImpl) FinalizeStaleTasks(ctx context.Context) (int64, error) {
 	now := time.Now()
-	res := r.db.WithContext(ctx).Model(&model.BackupTask{}).
-		Where("status IN ?", []model.BackupStatus{model.BackupStatusPending, model.BackupStatusRunning, model.BackupStatusRetrying}).
-		Updates(map[string]interface{}{
-			"status":         model.BackupStatusFailed,
-			"error_type":     "stale_interrupted",
-			"failure_reason": "系统重启前未完成的历史任务，已归并为失败",
-			"finished_at":    now,
-		})
-	if res.Error != nil {
-		return 0, res.Error
-	}
-	return res.RowsAffected, nil
+	reason := "系统重启前任务未完成"
+	var affected int64
+	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		stale := func() *gorm.DB {
+			return tx.Model(&model.BackupTask{}).Where("source <> ?", model.BackupSourceSFTPPush).
+				Where("status IN ? OR (status = ? AND (retry_at IS NULL OR retry_count >= max_retries))",
+					[]model.BackupStatus{model.BackupStatusPending, model.BackupStatusRunning}, model.BackupStatusRetrying)
+		}
+		if err := tx.Model(&model.Device{}).Where("id IN (?)", stale().Select("device_id").
+			Where("NOT EXISTS (SELECT 1 FROM backup_tasks newer WHERE newer.device_id = backup_tasks.device_id AND newer.id > backup_tasks.id)")).
+			Updates(map[string]interface{}{"last_backup_status": model.BackupStatusFailed, "last_failure_reason": reason, "last_backup_at": now}).Error; err != nil {
+			return err
+		}
+		res := stale().Updates(map[string]interface{}{"status": model.BackupStatusFailed, "failure_reason": reason, "error_type": "stale_interrupted", "finished_at": now, "retry_at": nil})
+		affected = res.RowsAffected
+		return res.Error
+	})
+	return affected, err
 }

@@ -2,6 +2,8 @@ package handler
 
 import (
 	"errors"
+	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"strconv"
@@ -21,7 +23,7 @@ type createDeviceRequest struct {
 	Protocol     string `json:"protocol"`
 	ConnProtocol string `json:"conn_protocol"`
 	Port         int    `json:"port" binding:"required"`
-	Username     string `json:"username" binding:"required"`
+	Username     string `json:"username"`
 	// 密码不是无条件必填：仅使用 SSH 私钥的拉取设备与 SFTP 推送设备不需要密码，
 	// 拉取模式“密码或 SSH 私钥至少其一”的约束在 deviceService.Create 中校验。
 	Password       string `json:"password"`
@@ -87,7 +89,7 @@ func (r *Router) listDevices(c *gin.Context) {
 
 	devices, total, err := r.deviceService.List(c.Request.Context(), groupID, vendor, status, search, offset, pageSize)
 	if err != nil {
-		DatabaseError(c, "查询设备列表失败")
+		DatabaseError(c, err, "查询设备列表失败")
 		return
 	}
 	PageResult(c, devices, total, page, pageSize)
@@ -350,7 +352,7 @@ func (r *Router) triggerBackup(c *gin.Context) {
 			Error(c, http.StatusConflict, 409, "该设备使用 SFTP 上传模式，不支持平台主动拉取")
 			return
 		}
-		BadRequest(c, "提交备份任务失败")
+		Error(c, http.StatusConflict, 409, err.Error())
 		return
 	}
 
@@ -440,7 +442,7 @@ func (r *Router) listFailedDevices(c *gin.Context) {
 
 	devices, total, err := r.deviceService.ListFailedDevices(c.Request.Context(), offset, pageSize)
 	if err != nil {
-		DatabaseError(c, "查询失败设备列表失败")
+		DatabaseError(c, err, "查询失败设备列表失败")
 		return
 	}
 	PageResult(c, devices, total, page, pageSize)
@@ -460,7 +462,7 @@ func (r *Router) getConfigDiff(c *gin.Context) {
 			Error(c, http.StatusNotFound, 404, "设备不存在")
 			return
 		}
-		Success(c, nil)
+		Error(c, http.StatusNotFound, 404, "找不到可比对的配置版本")
 		return
 	}
 	Success(c, result)
@@ -474,7 +476,7 @@ func (r *Router) getLatestDiff(c *gin.Context) {
 			Error(c, http.StatusNotFound, 404, "设备不存在")
 			return
 		}
-		Success(c, nil)
+		Error(c, http.StatusNotFound, 404, "找不到可比对的配置版本")
 		return
 	}
 	Success(c, result)
@@ -494,8 +496,7 @@ func (r *Router) downloadDiff(c *gin.Context) {
 			Error(c, http.StatusNotFound, 404, "设备不存在")
 			return
 		}
-		c.Header("Content-Disposition", "attachment; filename=config-diff.txt")
-		c.String(http.StatusOK, "")
+		Error(c, http.StatusNotFound, 404, "找不到可比对的配置版本")
 		return
 	}
 	diffContent := ""
@@ -503,7 +504,7 @@ func (r *Router) downloadDiff(c *gin.Context) {
 		diffContent = result.DiffContent
 	}
 	c.Header("Content-Disposition", "attachment; filename=config-diff.txt")
-	c.String(http.StatusOK, diffContent)
+	c.Data(http.StatusOK, "text/plain; charset=utf-8", []byte(diffContent))
 }
 
 func (r *Router) importDevices(c *gin.Context) {
@@ -514,27 +515,28 @@ func (r *Router) importDevices(c *gin.Context) {
 	}
 	src, err := file.Open()
 	if err != nil {
-		DatabaseError(c, "读取上传文件失败")
+		DatabaseError(c, err, "读取上传文件失败")
 		return
 	}
 	defer src.Close()
-	data := make([]byte, file.Size)
-	if _, err := src.Read(data); err != nil {
-		DatabaseError(c, "读取文件内容失败")
+	data, err := io.ReadAll(src)
+	if err != nil {
+		DatabaseError(c, err, "读取文件内容失败")
 		return
 	}
 	result, err := r.deviceService.ImportDevices(c.Request.Context(), data)
 	if err != nil {
-		BadRequest(c, "导入设备失败")
+		BadRequest(c, "导入设备失败，请检查 CSV 格式和数据行")
 		return
 	}
+	r.auditLog(c, "import", "device", 0, fmt.Sprintf("导入设备，成功 %d 台，失败 %d 台", result.Success, result.Failed))
 	Success(c, result)
 }
 
 func (r *Router) exportDevices(c *gin.Context) {
 	data, err := r.deviceService.ExportDevices(c.Request.Context())
 	if err != nil {
-		DatabaseError(c, "导出设备失败")
+		DatabaseError(c, err, "导出设备失败")
 		return
 	}
 	c.Header("Content-Type", "text/csv")

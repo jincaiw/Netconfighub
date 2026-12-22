@@ -1,16 +1,15 @@
 package middleware
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"fmt"
 	"log"
 	"net/http"
 	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
-	"github.com/golang-jwt/jwt/v5"
 	"github.com/netconfighub/netconfighub/internal/authclaim"
 	"github.com/netconfighub/netconfighub/internal/repository"
 )
@@ -19,7 +18,11 @@ import (
 // now lives in the neutral authclaim package.
 type Claims = authclaim.Claims
 
-func JWTAuth(jwtSecret string) gin.HandlerFunc {
+type SessionChecker interface {
+	SessionValid(ctx context.Context, id uint, username string, version uint64, sessionID string) bool
+}
+
+func JWTAuth(jwtSecret string, checker SessionChecker) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		authHeader := c.GetHeader("Authorization")
 		if authHeader == "" {
@@ -37,21 +40,13 @@ func JWTAuth(jwtSecret string) gin.HandlerFunc {
 			return
 		}
 
-		tokenStr := parts[1]
-		claims := &Claims{}
-		token, err := jwt.ParseWithClaims(tokenStr, claims, func(t *jwt.Token) (interface{}, error) {
-			if _, ok := t.Method.(*jwt.SigningMethodHMAC); !ok {
-				return nil, fmt.Errorf("unexpected signing method: %v", t.Header["alg"])
-			}
-			return []byte(jwtSecret), nil
-		})
-		if err != nil || !token.Valid {
-			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{
-				"code": 401, "message": "无效或过期的 JWT Token", "data": nil,
-			})
+		claims, err := authclaim.Parse(parts[1], jwtSecret)
+		if err != nil || checker == nil || !checker.SessionValid(c.Request.Context(), claims.AdminID, claims.Username, claims.SessionVersion, claims.ID) {
+			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"code": 401, "message": "无效或过期的 JWT Token", "data": nil})
 			return
 		}
-
+		c.Set("session_id", claims.ID)
+		c.Set("session_exp", claims.ExpiresAt.Unix())
 		c.Set("admin_id", claims.AdminID)
 		c.Set("username", claims.Username)
 		c.Set("auth_type", "jwt")
@@ -89,7 +84,7 @@ func APITokenAuth(tokenRepo repository.APITokenRepository) gin.HandlerFunc {
 			return
 		}
 
-		if apiToken.ExpiresAt != nil && apiToken.ExpiresAt.Before(time.Now()) {
+		if apiToken.ExpiredAt(time.Now()) {
 			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{
 				"code": 401, "message": "API Token 已过期", "data": nil,
 			})
@@ -103,34 +98,6 @@ func APITokenAuth(tokenRepo repository.APITokenRepository) gin.HandlerFunc {
 		c.Set("admin_id", apiToken.AdminID)
 		c.Set("auth_type", "api_token")
 		c.Set("token_id", apiToken.ID)
-		c.Next()
-	}
-}
-
-func OptionalAuth(jwtSecret string) gin.HandlerFunc {
-	return func(c *gin.Context) {
-		authHeader := c.GetHeader("Authorization")
-		if authHeader == "" {
-			c.Next()
-			return
-		}
-
-		parts := strings.SplitN(authHeader, " ", 2)
-		if len(parts) == 2 && strings.ToLower(parts[0]) == "bearer" {
-			claims := &Claims{}
-			token, err := jwt.ParseWithClaims(parts[1], claims, func(t *jwt.Token) (interface{}, error) {
-				if _, ok := t.Method.(*jwt.SigningMethodHMAC); !ok {
-					return nil, fmt.Errorf("unexpected signing method: %v", t.Header["alg"])
-				}
-				return []byte(jwtSecret), nil
-			})
-			if err == nil && token.Valid {
-				c.Set("admin_id", claims.AdminID)
-				c.Set("username", claims.Username)
-				c.Set("auth_type", "jwt")
-			}
-		}
-
 		c.Next()
 	}
 }

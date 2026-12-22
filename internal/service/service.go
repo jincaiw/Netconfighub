@@ -8,6 +8,8 @@ import (
 )
 
 type AdminService interface {
+	SessionValid(ctx context.Context, id uint, username string, version uint64, sessionID string) bool
+	RevokeSession(ctx context.Context, id string, until int64) error
 	Create(ctx context.Context, username, password string) (*model.Admin, error)
 	Authenticate(ctx context.Context, username, password string) (*model.Admin, error)
 	GetByID(ctx context.Context, id uint) (*model.Admin, error)
@@ -48,6 +50,7 @@ type BackupService interface {
 	GetByID(ctx context.Context, id uint) (*model.BackupTask, error)
 	List(ctx context.Context, deviceID *uint, status *model.BackupStatus, offset, limit int) ([]model.BackupTask, int64, error)
 	ListSince(ctx context.Context, since time.Time, limit int) ([]model.BackupTask, error)
+	Summary(ctx context.Context, now time.Time) ([]model.BackupDay, error)
 	GetConfig(ctx context.Context, taskID uint) (string, error)
 	SetScheduler(scheduler BackupScheduler)
 	TriggerBackupFromAPI(ctx context.Context, deviceID uint) error
@@ -80,7 +83,7 @@ type APITokenService interface {
 
 type AuthService interface {
 	Login(ctx context.Context, username, password string) (string, time.Time, error)
-	Logout(ctx context.Context) error
+	Logout(ctx context.Context, sessionID string, expiresAt int64) error
 	RefreshToken(ctx context.Context, tokenString string) (string, time.Time, error)
 	InitAdmin(ctx context.Context, username, password string) (*model.Admin, error)
 	ChangePassword(ctx context.Context, adminID uint, oldPassword, newPassword string) error

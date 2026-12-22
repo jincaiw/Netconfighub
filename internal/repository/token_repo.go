@@ -49,6 +49,8 @@ func (r *apiTokenRepoImpl) Delete(ctx context.Context, id uint) error {
 }
 
 func (r *apiTokenRepoImpl) UpdateLastUsed(ctx context.Context, id uint) error {
-	now := time.Now()
-	return r.db.WithContext(ctx).Model(&model.APIToken{}).Where("id = ?", id).Update("last_used_at", now).Error
+	now := time.Now().UTC()
+	return r.db.WithContext(ctx).Model(&model.APIToken{}).Where("id = ?", id).
+		Where("last_used_at IS NULL OR "+instantColumn(r.db, "last_used_at")+" < ?", instantValue(r.db, now)).
+		UpdateColumn("last_used_at", now).Error
 }

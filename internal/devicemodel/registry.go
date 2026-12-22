@@ -27,7 +27,7 @@ func registerBuiltinModels() {
 		},
 		Commands:    []string{"show running-config"},
 		Exit:        []string{"exit"},
-		PromptRegex: `[>#]\s*$`,
+		PromptRegex: `(?:^|[\r\n])[^\s<>#]+[>#][ \t\r\n]*$`,
 		EnableCmd:   "enable",
 		SecretRules: []SecretRule{
 			{Pattern: `^enable secret .+$`, Replace: `enable secret <removed>`},
@@ -44,7 +44,7 @@ func registerBuiltinModels() {
 		},
 		Commands:    []string{"display current-configuration"},
 		Exit:        []string{"quit"},
-		PromptRegex: `[<\[]\S+[>\]]`,
+		PromptRegex: `(?:^|[\r\n])(?:<[^<>\r\n]+>|\[[^\[\]\r\n]+\])[ \t\r\n]*$`,
 		EnableCmd:   "",
 		SecretRules: []SecretRule{
 			{Pattern: `^local-user .+ password .+$`, Replace: `local-user <removed> password <removed>`},
@@ -60,7 +60,7 @@ func registerBuiltinModels() {
 		},
 		Commands:    []string{"display current-configuration"},
 		Exit:        []string{"quit"},
-		PromptRegex: `[<\[]\S+[>\]]`,
+		PromptRegex: `(?:^|[\r\n])(?:<[^<>\r\n]+>|\[[^\[\]\r\n]+\])[ \t\r\n]*$`,
 		EnableCmd:   "super 0",
 		SecretRules: []SecretRule{
 			{Pattern: `^password .+$`, Replace: `password <removed>`},
@@ -76,7 +76,7 @@ func registerBuiltinModels() {
 		},
 		Commands:    []string{"show running-config"},
 		Exit:        []string{"exit"},
-		PromptRegex: `[>#]\s*$`,
+		PromptRegex: `(?:^|[\r\n])[^\s<>#]+[>#][ \t\r\n]*$`,
 		EnableCmd:   "enable",
 		SecretRules: []SecretRule{
 			{Pattern: `^enable secret .+$`, Replace: `enable secret <removed>`},

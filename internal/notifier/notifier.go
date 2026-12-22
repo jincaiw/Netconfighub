@@ -6,8 +6,11 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"fmt"
+	"mime"
+	"net"
 	"net/http"
 	"net/smtp"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -88,60 +91,76 @@ func NewEmailNotifier(config NotifyConfig) *EmailNotifier {
 }
 
 func (n *EmailNotifier) Send(ctx context.Context, subject, body string) error {
-	addr := fmt.Sprintf("%s:%d", n.host, n.port)
-
-	msg := fmt.Sprintf("From: %s\r\n", n.fromAddr)
-	msg += fmt.Sprintf("To: %s\r\n", strings.Join(n.toAddrs, ","))
-	msg += fmt.Sprintf("Subject: %s\r\n", subject)
-	msg += fmt.Sprintf("Date: %s\r\n", time.Now().Format(time.RFC1123Z))
-	msg += "\r\n"
-	msg += body
-
+	// A stalled greeting or SMTP response must not hold a backup worker
+	// indefinitely. The deadline covers dialing, STARTTLS, AUTH and DATA.
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	addr := net.JoinHostPort(n.host, strconv.Itoa(n.port))
+	var dialer net.Dialer
+	conn, err := dialer.DialContext(ctx, "tcp", addr)
+	if err != nil {
+		return fmt.Errorf("连接 SMTP 失败: %w", err)
+	}
+	defer conn.Close()
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stop()
+	deadline, _ := ctx.Deadline()
+	if err := conn.SetDeadline(deadline); err != nil {
+		return err
+	}
+	tlsConfig := &tls.Config{ServerName: n.host}
+	var transport net.Conn = conn
 	if n.port == 465 {
-		tlsConfig := &tls.Config{
-			ServerName: n.host,
+		transport = tls.Client(conn, tlsConfig)
+	}
+	c, err := smtp.NewClient(transport, n.host)
+	if err != nil {
+		return fmt.Errorf("创建 SMTP 客户端失败: %w", err)
+	}
+	defer c.Close()
+	if n.port != 465 {
+		if ok, _ := c.Extension("STARTTLS"); ok {
+			if err := c.StartTLS(tlsConfig); err != nil {
+				return fmt.Errorf("SMTP STARTTLS 失败: %w", err)
+			}
 		}
-		conn, err := tls.Dial("tcp", addr, tlsConfig)
-		if err != nil {
-			return fmt.Errorf("TLS 连接失败: %w", err)
-		}
-		defer conn.Close()
-
-		c, err := smtp.NewClient(conn, n.host)
-		if err != nil {
-			return fmt.Errorf("创建 SMTP 客户端失败: %w", err)
-		}
-		defer c.Close()
-
+	}
+	if n.user != "" || n.password != "" {
 		if err := c.Auth(smtp.PlainAuth("", n.user, n.password, n.host)); err != nil {
 			return fmt.Errorf("SMTP 认证失败: %w", err)
 		}
-		if err := c.Mail(n.fromAddr); err != nil {
-			return fmt.Errorf("设置发件人失败: %w", err)
-		}
-		for _, to := range n.toAddrs {
-			if err := c.Rcpt(to); err != nil {
-				return fmt.Errorf("设置收件人失败: %w", err)
-			}
-		}
-		w, err := c.Data()
-		if err != nil {
-			return fmt.Errorf("获取数据写入器失败: %w", err)
-		}
-		if _, err := w.Write([]byte(msg)); err != nil {
-			return fmt.Errorf("写入邮件内容失败: %w", err)
-		}
-		if err := w.Close(); err != nil {
-			return fmt.Errorf("关闭写入器失败: %w", err)
-		}
-		return c.Quit()
 	}
-
-	auth := smtp.PlainAuth("", n.user, n.password, n.host)
-	if err := smtp.SendMail(addr, auth, n.fromAddr, n.toAddrs, []byte(msg)); err != nil {
-		return fmt.Errorf("发送邮件失败: %w", err)
+	if err := c.Mail(n.fromAddr); err != nil {
+		return fmt.Errorf("设置发件人失败: %w", err)
 	}
-	return nil
+	recipients := make([]string, 0, len(n.toAddrs))
+	for _, to := range n.toAddrs {
+		to = strings.TrimSpace(to)
+		if to == "" {
+			continue
+		}
+		if err := c.Rcpt(to); err != nil {
+			return fmt.Errorf("设置收件人失败: %w", err)
+		}
+		recipients = append(recipients, to)
+	}
+	if len(recipients) == 0 {
+		return fmt.Errorf("SMTP 缺少收件人")
+	}
+	w, err := c.Data()
+	if err != nil {
+		return fmt.Errorf("获取数据写入器失败: %w", err)
+	}
+	subject = strings.NewReplacer("\r", " ", "\n", " ").Replace(subject)
+	msg := fmt.Sprintf("From: %s\r\nTo: %s\r\nSubject: %s\r\nDate: %s\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\n%s",
+		n.fromAddr, strings.Join(recipients, ", "), mime.QEncoding.Encode("UTF-8", subject), time.Now().Format(time.RFC1123Z), body)
+	if _, err := w.Write([]byte(msg)); err != nil {
+		return fmt.Errorf("写入邮件内容失败: %w", err)
+	}
+	if err := w.Close(); err != nil {
+		return fmt.Errorf("关闭写入器失败: %w", err)
+	}
+	return c.Quit()
 }
 
 func NewNotifier(config NotifyConfig) Notifier {

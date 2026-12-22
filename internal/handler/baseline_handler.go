@@ -41,7 +41,7 @@ func (r *Router) listBaselines(c *gin.Context) {
 
 	baselines, total, err := r.baselineService.List(c.Request.Context(), scope, offset, pageSize)
 	if err != nil {
-		DatabaseError(c, "查询基线列表失败")
+		DatabaseError(c, err, "查询基线列表失败")
 		return
 	}
 	PageResult(c, baselines, total, page, pageSize)
@@ -63,7 +63,7 @@ func (r *Router) createBaseline(c *gin.Context) {
 
 	result, err := r.baselineService.Create(c.Request.Context(), baseline)
 	if err != nil {
-		BadRequest(c, "创建基线失败")
+		BadRequest(c, err.Error())
 		return
 	}
 
@@ -116,7 +116,7 @@ func (r *Router) updateBaseline(c *gin.Context) {
 
 	result, err := r.baselineService.Update(c.Request.Context(), uint(id), baseline)
 	if err != nil {
-		BadRequest(c, "更新基线失败")
+		BadRequest(c, err.Error())
 		return
 	}
 

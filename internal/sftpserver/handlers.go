@@ -101,7 +101,7 @@ func (h *uploadHandlers) Filewrite(request *sftp.Request) (io.WriterAt, error) {
 
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if _, busy := h.inflight[rel]; busy {
+	if prev := h.inflight[rel]; prev != nil && !prev.isClosed() {
 		return nil, sftp.ErrSSHFxFailure
 	}
 
@@ -211,9 +211,9 @@ type restrictedFile struct {
 	file *os.File
 	tmp  string
 
-	mu      sync.Mutex
-	written int64
-	closed  bool
+	mu     sync.Mutex
+	failed bool
+	closed bool
 }
 
 func newRestrictedFile(cfg config.SftpConfig, ctx uploadContext, rel string) (*restrictedFile, error) {
@@ -241,13 +241,19 @@ func newRestrictedFile(cfg config.SftpConfig, ctx uploadContext, rel string) (*r
 	}, nil
 }
 
+func (f *restrictedFile) isClosed() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.closed
+}
+
 // WriteAt enforces the size bound and rejects sparse writes far beyond it
 // before touching the disk.
 func (f *restrictedFile) WriteAt(p []byte, off int64) (int, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
-	if f.closed {
+	if f.closed || f.failed {
 		return 0, sftp.ErrSSHFxFailure
 	}
 
@@ -255,10 +261,10 @@ func (f *restrictedFile) WriteAt(p []byte, off int64) (int, error) {
 	if maxSize <= 0 {
 		maxSize = 10 << 20
 	}
-	if off < 0 || off > maxSize {
-		return 0, sftp.ErrSSHFxFailure
-	}
-	if off+int64(len(p)) > maxSize {
+	if off < 0 || off > maxSize || int64(len(p)) > maxSize-off {
+		// A later CLOSE must not commit a valid-looking prefix after a
+		// rejected packet. Reject subsequent writes on the same handle.
+		f.failed = true
 		return 0, sftp.ErrSSHFxFailure
 	}
 
@@ -267,23 +273,25 @@ func (f *restrictedFile) WriteAt(p []byte, off int64) (int, error) {
 	}
 
 	n, err := f.file.WriteAt(p, off)
-	if n > 0 {
-		f.written += int64(n)
+	if err != nil || n != len(p) {
+		f.failed = true
 	}
 	return n, err
 }
 
 // Close validates the received content and moves it into the received
 // directory. Any validation failure discards the staging file.
-func (f *restrictedFile) Close() error {
+func (f *restrictedFile) Close() (closeErr error) {
 	f.mu.Lock()
 	if f.closed {
-		f.mu.Unlock()
+		defer f.mu.Unlock()
+		if f.failed {
+			return sftp.ErrSSHFxFailure
+		}
 		return nil
 	}
 	f.closed = true
-	written := f.written
-	f.mu.Unlock()
+	defer func() { f.failed = closeErr != nil; f.mu.Unlock() }()
 
 	defer func() {
 		if f.file != nil {
@@ -291,7 +299,9 @@ func (f *restrictedFile) Close() error {
 		}
 	}()
 
-	if written == 0 {
+	// Count the completed file once, including out-of-order and repeated writes.
+	info, err := f.file.Stat()
+	if f.failed || err != nil || info.Size() == 0 {
 		os.Remove(f.tmp)
 		return sftp.ErrSSHFxFailure
 	}
@@ -351,7 +361,7 @@ func (f *restrictedFile) Close() error {
 		DeviceID:       f.ctx.deviceID,
 		AccountID:      f.ctx.accountID,
 		StagingPath:    finalPath,
-		Bytes:          written,
+		Bytes:          info.Size(),
 		Hash:           contentHash,
 		ClientFilename: path.Base(f.rel),
 		RemoteAddr:     f.ctx.remoteAddr,
@@ -370,6 +380,11 @@ func (f *restrictedFile) Close() error {
 // TransferError cleans up a partially written file when the connection breaks.
 func (f *restrictedFile) TransferError(err error) {
 	f.mu.Lock()
+	if f.closed {
+		f.mu.Unlock()
+		return
+	}
+	f.failed = true
 	f.closed = true
 	f.mu.Unlock()
 	if f.file != nil {

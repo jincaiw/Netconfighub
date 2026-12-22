@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"log"
+	"net"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -108,7 +109,7 @@ type SftpConfig struct {
 
 // Addr returns the host:port the SFTP server listens on.
 func (s *SftpConfig) Addr() string {
-	return fmt.Sprintf("%s:%d", s.Host, s.Port)
+	return net.JoinHostPort(s.Host, strconv.Itoa(s.Port))
 }
 
 func LoadConfig(path string, allowMissing bool) (*Config, error) {
@@ -121,6 +122,10 @@ func LoadConfig(path string, allowMissing bool) (*Config, error) {
 	}
 
 	cfg := Config{
+		Scheduler: SchedulerConfig{
+			HistoryRetentionDays: 30, HistoryKeepSuccessPerDevice: 200,
+			HistoryKeepFailedPerDevice: 50,
+		},
 		Sanitize: sanitizer.SanitizeConfig{
 			Enabled:           true,
 			MaskPasswords:     true,
@@ -141,7 +146,47 @@ func LoadConfig(path string, allowMissing bool) (*Config, error) {
 	if err := applyEnvironment(&cfg); err != nil {
 		return nil, err
 	}
+	if err := validateTiming(&cfg); err != nil {
+		return nil, err
+	}
 	return &cfg, nil
+}
+
+// BackupInterval is shared by startup, device overrides and live settings.
+func BackupInterval(value string) (time.Duration, error) {
+	d, err := time.ParseDuration(value)
+	if err != nil || d < time.Second || len(value) > 16 {
+		return 0, fmt.Errorf("备份间隔须为至少 1 秒的有效时长，例如 30m 或 1h")
+	}
+	return d, nil
+}
+
+func validateTiming(cfg *Config) error {
+	s := cfg.Scheduler
+	if _, err := BackupInterval(s.DefaultInterval); err != nil {
+		return fmt.Errorf("scheduler.default_interval: %w", err)
+	}
+	if s.WorkerPoolSize < 1 || s.MaxRetries < 1 || s.HistoryRetentionDays < 0 || s.HistoryKeepSuccessPerDevice < 0 || s.HistoryKeepFailedPerDevice < 0 {
+		return fmt.Errorf("调度并发数和尝试次数必须为正数，历史保留参数不能为负数")
+	}
+	if cfg.Server.JWTExpireHours < 1 || int64(cfg.Server.JWTExpireHours) > int64((1<<63-1)/time.Hour) {
+		return fmt.Errorf("server.jwt_expire_hours 超出有效范围")
+	}
+	durations := map[string]string{"scheduler.retry_delay": s.RetryDelay, "scheduler.task_timeout": s.TaskTimeout, "database.conn_max_lifetime": cfg.Database.ConnMaxLifetime}
+	if cfg.Sftp.Enabled {
+		if cfg.Sftp.ArchiveWorkers < 1 || cfg.Sftp.MaxRetries < 1 {
+			return fmt.Errorf("SFTP 工作线程和最大尝试次数必须为正数")
+		}
+		durations["sftp.retry_delay"] = cfg.Sftp.RetryDelay
+		durations["sftp.idle_timeout"] = cfg.Sftp.IdleTimeout
+		durations["sftp.session_timeout"] = cfg.Sftp.SessionTimeout
+	}
+	for name, v := range durations {
+		if d, err := time.ParseDuration(v); err != nil || d <= 0 {
+			return fmt.Errorf("%s 必须为正的有效时长", name)
+		}
+	}
+	return nil
 }
 
 func applyDefaults(cfg *Config) {
@@ -225,15 +270,6 @@ func applyDefaults(cfg *Config) {
 	}
 	if cfg.Scheduler.TaskTimeout == "" {
 		cfg.Scheduler.TaskTimeout = "5m"
-	}
-	if cfg.Scheduler.HistoryRetentionDays == 0 {
-		cfg.Scheduler.HistoryRetentionDays = 30
-	}
-	if cfg.Scheduler.HistoryKeepSuccessPerDevice == 0 {
-		cfg.Scheduler.HistoryKeepSuccessPerDevice = 200
-	}
-	if cfg.Scheduler.HistoryKeepFailedPerDevice == 0 {
-		cfg.Scheduler.HistoryKeepFailedPerDevice = 50
 	}
 	if cfg.Log.Level == "" {
 		cfg.Log.Level = "info"
@@ -394,6 +430,9 @@ func ValidateProduction(cfg *Config) error {
 	}
 
 	var problems []string
+	if strings.EqualFold(strings.TrimSpace(os.Getenv("NCH_SSH_ALLOW_INSECURE")), "true") {
+		problems = append(problems, "生产环境必须校验 SSH 主机密钥，请取消 NCH_SSH_ALLOW_INSECURE")
+	}
 	if len(cfg.Server.JWTSecret) < 32 || cfg.Server.JWTSecret == "change-me-in-production" {
 		problems = append(problems, "NCH_JWT_SECRET 必须设置为至少 32 位的随机值")
 	}
@@ -439,5 +478,5 @@ func validateSftpProduction(cfg *Config) []string {
 }
 
 func (s *ServerConfig) Addr() string {
-	return fmt.Sprintf("%s:%d", s.Host, s.Port)
+	return net.JoinHostPort(s.Host, strconv.Itoa(s.Port))
 }

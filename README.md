@@ -4,13 +4,13 @@ English | [中文文档](README.zh-CN.md)
 
 NetConfigHub is a network device configuration backup and management platform for
 small and mid-sized network operations teams. It provides a Go backend, embedded
-Vue web UI, REST APIs, scheduled/manual backup jobs, Git-backed configuration
+React + TypeScript web UI, REST APIs, scheduled/manual backup jobs, Git-backed configuration
 history, baseline comparison, alerts, hooks, audit logs, and API-token access.
 
 ## Features
 
 - Device CRUD with enable/disable, grouping, import, and export.
-- SSH/Telnet collectors for Cisco, Huawei, H3C, and Ruijie style devices.
+- SSH/Telnet collection for Cisco IOS, Huawei VRP, H3C Comware and Ruijie RG-OS, plus inbound SFTP.
 - Manual and scheduled backup jobs with retry handling.
 - Git-backed configuration storage and diff/history APIs.
 - Baseline management and deviation reporting.
@@ -19,7 +19,9 @@ history, baseline comparison, alerts, hooks, audit logs, and API-token access.
 - SQLite by default, with MySQL configuration support.
 - Docker Compose and systemd deployment examples.
 
-## Demo
+[Architecture, scheduling and upgrade guide (Chinese)](docs/architecture.zh-CN.md)
+
+## Demo with sample data
 
 ### Login
 
@@ -35,117 +37,90 @@ history, baseline comparison, alerts, hooks, audit logs, and API-token access.
 
 ## Quick Start
 
-Build and run locally:
+Use Go 1.25+, Node.js 22.13+ and npm to run a local checkout.
 
 ```bash
 make build-web
-go build -o netconfighub ./cmd/api
-./netconfighub
+go build -buildvcs=false -o netconfighub ./cmd/api
+NCH_SERVER_HOST=127.0.0.1 ./netconfighub
 ```
 
-The binary embeds the web UI. It loads `configs/config.yaml` when present and
-otherwise starts with development defaults under `./data`.
+Open the [local console](http://127.0.0.1:8080). The initial username defaults to `admin`. Set `NCH_ADMIN_USERNAME` and `NCH_ADMIN_PASSWORD` before first launch to choose credentials. In development an unset password is generated randomly and printed once on first initialization. Restarting preserves existing accounts.
 
-Open:
-
-```text
-http://localhost:8080
-```
-
-Default admin account:
-
-```text
-username: admin
-password: admin
-```
-
-Do not use the development credentials in production.
+The checkout uses `configs/config.yaml` and `./data` by default. An explicit `NCH_CONFIG_PATH` must exist. The sample keys are for local development only.
 
 ## Linux Single-File Deployment
 
-Download the `v0.1.10` Linux archive from GitHub Releases, or build it:
+**Upgrading from v0.1.10**  Back up the database, Git repository, SFTP staging directory, configuration and keys before starting the new binary. If you used git-crypt, earlier commits and working copies may contain plaintext. A successful backup writes a protected revision when encryption is enabled. Old history is preserved. Review access to copies and rotate exposed credentials as needed. To keep all task records, set `scheduler.history_retention_days` to `0` before startup. See the [upgrade guide](docs/architecture.zh-CN.md) for schema changes.
+
+Download the Linux amd64 archive and checksum from [GitHub Releases](https://github.com/jincaiw/Netconfighub/releases/tag/v0.1.11), or build them from source.
 
 ```bash
-make release-bundle VERSION=v0.1.10
+make release-bundle VERSION=v0.1.11
+cd dist
 ```
-
-Only the executable is required at runtime because the web UI and default
-configuration are embedded:
+Verify and extract the archive from its download directory.
 
 ```bash
-tar -xzf netconfighub-v0.1.10-linux-amd64.tar.gz
-cd netconfighub-v0.1.10-linux-amd64
-
-export NCH_ENV=production
-export NCH_DATA_DIR="$PWD/data"
-export NCH_ADMIN_PASSWORD='replace-with-a-strong-password'
-export NCH_JWT_SECRET="$(openssl rand -hex 32)"
-export NCH_ENCRYPTION_KEY="$(openssl rand -hex 32)"
-export NCH_CORS_ALLOWED_ORIGINS='https://nch.example.com'
-./netconfighub
+sha256sum -c netconfighub-v0.1.11-linux-amd64.tar.gz.sha256
+tar -xzf netconfighub-v0.1.11-linux-amd64.tar.gz
+cd netconfighub-v0.1.11-linux-amd64
+./netconfighub -version
 ```
 
-In production mode startup fails when secrets are weak, the initial admin
-password is missing, or CORS uses `*`.
+For a new production installation, create the following environment file once. Protect and back up `nch.env` along with the initial administrator password. On upgrade, reuse the existing data directory and secrets, especially `NCH_ENCRYPTION_KEY`. Set the allowed origin to your HTTPS address when using a reverse proxy.
+
+```bash
+umask 077
+test -e nch.env || cat > nch.env <<EOF
+NCH_ADMIN_USERNAME=admin
+NCH_ADMIN_PASSWORD=$(openssl rand -hex 18)
+NCH_JWT_SECRET=$(openssl rand -hex 32)
+NCH_ENCRYPTION_KEY=$(openssl rand -hex 32)
+NCH_CORS_ALLOWED_ORIGINS=http://127.0.0.1:8080
+NCH_SERVER_HOST=127.0.0.1
+EOF
+set -a
+. ./nch.env
+set +a
+NCH_ENV=production NCH_DATA_DIR="$PWD/data" ./netconfighub
+```
+
+Production requires an initial password of at least 12 bytes, JWT and encryption secrets of at least 32 bytes each, explicit CORS origins and SSH host key verification. Set `NCH_SSH_KNOWN_HOSTS` to a verified device host key file before collecting over SSH.
 
 ## systemd Service
 
-Install and enable it with:
+For a new installation use the service file from the archive. On upgrades, preserve the existing configuration, replace the executable and run `sudo systemctl restart netconfighub`.
 
 ```bash
-sudo useradd --system --home /var/lib/netconfighub --shell /usr/sbin/nologin nch || true
-sudo install -d -o nch -g nch /opt/netconfighub /etc/netconfighub /var/lib/netconfighub
+id nch >/dev/null 2>&1 || sudo useradd --system --home /var/lib/netconfighub --shell /usr/sbin/nologin nch
+sudo install -d /opt/netconfighub /etc/netconfighub
+sudo install -d -o nch -g nch -m 0700 /var/lib/netconfighub
 sudo install -m 0755 netconfighub /opt/netconfighub/netconfighub
-
-sudo tee /etc/netconfighub/netconfighub.env >/dev/null <<'EOF'
-NCH_ADMIN_USERNAME=admin
-NCH_ADMIN_PASSWORD=replace-with-a-strong-password
-NCH_JWT_SECRET=replace-with-at-least-32-random-characters
-NCH_ENCRYPTION_KEY=replace-with-at-least-32-random-characters
-NCH_CORS_ALLOWED_ORIGINS=https://nch.example.com
-EOF
-sudo chmod 0600 /etc/netconfighub/netconfighub.env
-
-sudo cp deploy/netconfighub.service /etc/systemd/system/netconfighub.service
+sudo install -m 0600 nch.env /etc/netconfighub/netconfighub.env
+sudo install -m 0644 netconfighub.service /etc/systemd/system/netconfighub.service
 sudo systemctl daemon-reload
 sudo systemctl enable --now netconfighub
 sudo systemctl status netconfighub
-journalctl -u netconfighub -f
 ```
 
 ## Docker
 
-Create `.env`:
+Build from the source checkout. Set the allowed origin in `.env` to the URL you use.
 
 ```bash
-cat > .env <<'EOF'
-NCH_ADMIN_PASSWORD=replace-with-a-strong-password
-NCH_JWT_SECRET=replace-with-at-least-32-random-characters
-NCH_ENCRYPTION_KEY=replace-with-at-least-32-random-characters
+umask 077
+test -e .env || cat > .env <<EOF
+NCH_ADMIN_PASSWORD=$(openssl rand -hex 18)
+NCH_JWT_SECRET=$(openssl rand -hex 32)
+NCH_ENCRYPTION_KEY=$(openssl rand -hex 32)
 NCH_CORS_ALLOWED_ORIGINS=http://localhost:8080
 EOF
-```
-
-Run the Docker Hub image:
-
-```bash
-docker run -d --name netconfighub \
-  --restart unless-stopped \
-  -p 8080:8080 \
-  -v netconfighub_data:/app/data \
-  --env-file .env \
-  -e NCH_ENV=production \
-  qing1205/netconfighub:0.1.2
-```
-
-Or use Compose:
-
-```bash
-docker compose up -d
+docker compose up -d --build
 docker compose ps
 ```
 
-Docker Hub: <https://hub.docker.com/r/qing1205/netconfighub>
+The default deployment keeps SQLite in a persistent volume. Mount verified SSH host keys at `/app/data/known_hosts`. To use the MySQL profile, set `MYSQL_ROOT_PASSWORD`, `MYSQL_PASSWORD`, `NCH_DATABASE_DRIVER=mysql` and `NCH_MYSQL_DSN` in `.env`. Start `docker compose --profile mysql up -d mysql` and wait for it to become ready before starting the app. Example DSN `netconfighub:<password>@tcp(mysql:3306)/netconfighub?charset=utf8mb4&loc=UTC`.
 
 ## SFTP Device Upload
 
@@ -225,63 +200,23 @@ the device host key (required by default). Only for local development you may
 set `NCH_SSH_ALLOW_INSECURE=true` to skip verification; never use it in
 production.
 
-For automated e2e tests, use `configs/config.e2e.yaml`, which writes isolated
-runtime state to `/tmp`.
-
 ## Development
 
-Backend tests:
+Install Chromium and run the Go tests, vet, lint, frontend build and embedded console tests.
 
 ```bash
-go test ./...
-go vet ./...
+make web-deps
+(cd web && npx playwright install chromium)
+make verify
 ```
 
-Frontend build:
+`bash test_all_api.sh` and `bash test_api_v2.sh` use the same isolated suite and check for a successful response from each registered route. Tests use a random initial password, temporary SQLite storage and local device simulators. Ports `18080` and `18022` must be free. Vite mode also uses `13100`.
 
-```bash
-cd web
-npm ci
-npm run build
-```
-
-Frontend tooling requires Node.js 20.19 or newer.
-
-Playwright e2e tests:
-
-```bash
-cd web
-npm ci
-npx playwright test
-```
-
-Comprehensive API smoke test:
-
-```bash
-rm -f /tmp/netconfighub-e2e.db
-rm -rf /tmp/netconfighub-e2e-configs
-NCH_CONFIG_PATH=configs/config.e2e.yaml go run cmd/api/main.go
-bash test_api_v2.sh
-```
-
-`web/dist` is intentionally committed because `web/embed.go` embeds it into the
-Go binary.
-
-Build a versioned Linux release bundle:
-
-```bash
-make release-bundle VERSION=v0.1.10
-```
+`web/dist` is generated before Go embeds the UI. Go tests can also run before building the UI. For development run `cd web && npm run dev` to proxy API requests to `127.0.0.1:8080`.
 
 ## Release
 
-Current release tag:
-
-```text
-v0.1.10
-```
-
-See `RELEASE_NOTES.md` for release contents and verification notes.
+[v0.1.11 release notes](RELEASE_NOTES.md)
 
 ## License
 

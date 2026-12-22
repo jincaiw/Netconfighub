@@ -36,8 +36,8 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 
-	_ "github.com/glebarez/sqlite"
 	gormSqlite "github.com/glebarez/sqlite"
+	mysqlDriver "github.com/go-sql-driver/mysql"
 )
 
 var version = "dev"
@@ -105,8 +105,11 @@ func main() {
 	ntf := notifier.NewNotifier(cfg.Notify)
 
 	alertService := service.NewAlertService(alertRepo)
-	hookService := service.NewHookService(hookRepo)
-	configService := service.NewConfigService(configRepo)
+	hookService := service.NewHookService(hookRepo, cfg.Git.RepoPath)
+	configService, err := service.NewRuntimeConfigService(configRepo, cfg.Scheduler.DefaultInterval, cfg.Sanitize, san)
+	if err != nil {
+		log.Fatalf("读取备份与脱敏配置失败: %v", err)
+	}
 	auditService := service.NewAuditService(auditLogRepo)
 
 	ingestService := service.NewConfigIngestService(service.IngestDeps{
@@ -123,33 +126,36 @@ func main() {
 	})
 
 	sched := scheduler.NewScheduler(scheduler.SchedulerDeps{
-		Cfg:            &cfg.Scheduler,
-		DeviceRepo:     deviceRepo,
-		BackupTaskRepo: backupTaskRepo,
-		BaselineRepo:   baselineRepo,
-		DeviationRepo:  deviationRepo,
-		Collector:      c,
-		GitStore:       gitStore,
-		BaselineEngine: baselineEngine,
-		AlertService:   alertService,
-		Notifier:       ntf,
-		EncryptionKey:  cfg.Server.EncryptionKey,
-		HookService:    hookService,
-		AuditService:   auditService,
-		Ingest:         ingestService,
+		Cfg:             &cfg.Scheduler,
+		DefaultInterval: configService.DefaultInterval,
+		DeviceRepo:      deviceRepo,
+		BackupTaskRepo:  backupTaskRepo,
+		BaselineRepo:    baselineRepo,
+		DeviationRepo:   deviationRepo,
+		Collector:       c,
+		GitStore:        gitStore,
+		BaselineEngine:  baselineEngine,
+		AlertService:    alertService,
+		Notifier:        ntf,
+		EncryptionKey:   cfg.Server.EncryptionKey,
+		HookService:     hookService,
+		AuditService:    auditService,
+		Ingest:          ingestService,
 	})
 
+	configService.OnScheduleChange(sched.Wake)
 	adminService := service.NewAdminService(adminRepo)
 	tokenService := service.NewAPITokenService(tokenRepo)
 	authService := service.NewAuthService(adminService, cfg.Server.JWTSecret, cfg.Server.JWTExpireHours)
-	deviceService := service.NewDeviceService(deviceRepo, groupRepo, backupTaskRepo, gitStore, deviationRepo, baselineEngine, san, cfg.Server.EncryptionKey)
+	deviceService := service.NewDeviceService(deviceRepo, groupRepo, backupTaskRepo, gitStore, deviationRepo, baselineEngine, san, cfg.Server.EncryptionKey, sched.Wake)
 	groupService := service.NewGroupService(groupRepo, deviceRepo, backupTaskRepo)
 	backupService := service.NewBackupService(backupTaskRepo, deviceRepo, gitStore, san)
 	backupService.SetScheduler(sched)
-	baselineService := service.NewBaselineService(baselineRepo, deviceRepo, deviationRepo)
-	deviationService := service.NewDeviationService(deviationRepo)
+	baselineService := service.NewBaselineService(baselineRepo, deviceRepo, deviationRepo, groupRepo)
+	deviationService := service.NewDeviationService(deviationRepo, san)
 
 	sftpAccountService := service.NewSFTPAccountService(sftpAccountRepo, deviceRepo, auditService)
+	archiveRetryDelay, _ := time.ParseDuration(cfg.Sftp.RetryDelay)
 	sftpUploadService := service.NewSFTPUploadService(service.SFTPUploadDeps{
 		UploadRepo:     sftpUploadRepo,
 		DeviceRepo:     deviceRepo,
@@ -157,6 +163,7 @@ func main() {
 		Ingest:         ingestService,
 		Workers:        cfg.Sftp.ArchiveWorkers,
 		MaxRetries:     cfg.Sftp.MaxRetries,
+		RetryDelay:     archiveRetryDelay,
 	})
 
 	initDefaultAdmin(authService)
@@ -182,8 +189,6 @@ func main() {
 
 	loginRateLimiter := middleware.NewRateLimiter(300, time.Minute)
 
-	// The SFTP server is only created when configured; a failure here is fatal
-	// because a half-configured listener is worse than not starting.
 	// A broken SFTP configuration must not prevent the HTTP service from
 	// starting: log it and run without the listener.
 	sftpServer, sftpErr := sftpserver.New(cfg.Sftp,
@@ -233,9 +238,6 @@ func main() {
 
 	if err := sftpServer.Start(); err != nil {
 		log.Printf("警告: SFTP 服务启动失败（请检查 %s 端口是否被占用）: %v", cfg.Sftp.Addr(), err)
-	}
-	if cfg.Sftp.Enabled {
-		log.Printf("SFTP 主机密钥指纹: %s", sftpServer.Fingerprint())
 	}
 
 	setupFrontend(engine)
@@ -342,7 +344,7 @@ func setupFrontend(engine *gin.Engine) {
 }
 
 // securityHeaders adds baseline defensive response headers. The CSP keeps the
-// existing single-origin Vue/TDesign assets working (including injected styles).
+// single-origin React assets working (including chart sizing styles).
 func securityHeaders(tlsEnabled bool) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		h := c.Writer.Header()
@@ -465,7 +467,13 @@ func initDatabase(cfg *config.Config) (*gorm.DB, error) {
 		if cfg.Database.MySQLDSN == "" {
 			return nil, fmt.Errorf("MySQL 驱动需要配置 mysql_dsn")
 		}
-		dialector = mysql.Open(cfg.Database.MySQLDSN)
+		dsn, err := mysqlDriver.ParseDSN(cfg.Database.MySQLDSN)
+		if err != nil {
+			return nil, fmt.Errorf("MySQL DSN 无效，请检查连接参数")
+		}
+		// All timestamp columns scan into time.Time, including custom DSNs.
+		dsn.ParseTime = true
+		dialector = mysql.New(mysql.Config{DSNConfig: dsn})
 	default:
 		return nil, fmt.Errorf("不支持的数据库驱动: %s", cfg.Database.Driver)
 	}
@@ -516,7 +524,7 @@ func autoMigrate(db *gorm.DB) error {
 	}
 	log.Println("执行数据库自动迁移 ...")
 	if err := db.AutoMigrate(
-		&model.Admin{},
+		&model.Admin{}, &model.RevokedSession{},
 		&model.APIToken{},
 		&model.Group{},
 		&model.Device{},
@@ -615,16 +623,16 @@ func (a sftpUploadAdapter) OnReceived(ctx context.Context, upload sftpserver.Rec
 type sftpStatusAdapter struct {
 	server  *sftpserver.Server
 	enabled bool
-	maxConn int
 }
 
 func (a sftpStatusAdapter) SFTPStatus() handler.SFTPStatus {
 	if a.server == nil {
-		return handler.SFTPStatus{Enabled: a.enabled}
+		return handler.SFTPStatus{Configured: a.enabled}
 	}
 	status := a.server.Status()
 	return handler.SFTPStatus{
-		Enabled:     a.enabled,
+		Enabled:     status.Enabled,
+		Configured:  a.enabled,
 		ListenAddr:  status.ListenAddr,
 		Fingerprint: status.Fingerprint,
 		ActiveConns: status.ActiveConns,

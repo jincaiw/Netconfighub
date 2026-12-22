@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/netconfighub/netconfighub/internal/model"
 	"github.com/netconfighub/netconfighub/internal/repository"
@@ -50,11 +51,21 @@ func (r *memoryAccountRepo) FindByDeviceID(_ context.Context, deviceID uint) (*m
 	return nil, fmt.Errorf("not found")
 }
 
-func (r *memoryAccountRepo) Update(_ context.Context, account *model.DeviceSFTPAccount) error {
-	for i, existing := range r.accounts {
-		if existing.ID == account.ID {
-			clone := *account
-			r.accounts[i] = &clone
+func (r *memoryAccountRepo) SetStatus(_ context.Context, id uint, status string) error {
+	for _, account := range r.accounts {
+		if account.ID == id && !account.DeletedAt.Valid {
+			account.Status = status
+			return nil
+		}
+	}
+	return fmt.Errorf("not found")
+}
+
+func (r *memoryAccountRepo) ResetPassword(_ context.Context, id uint, hash string) error {
+	for _, account := range r.accounts {
+		if account.ID == id && !account.DeletedAt.Valid {
+			account.PasswordHash = hash
+			account.Status = model.SFTPAccountStatusActive
 			return nil
 		}
 	}
@@ -331,4 +342,18 @@ func TestSFTPAccountDisabledDeviceCannotAuthenticate(t *testing.T) {
 	if _, _, err := svc.Authenticate(context.Background(), creds.Account.Username, creds.Password); err == nil {
 		t.Fatalf("设备切回 pull 后不得通过 SFTP 认证")
 	}
+}
+
+func (r *memoryDeviceRepoForSFTP) ListSchedules(context.Context, uint, int) ([]model.Device, error) {
+	return nil, nil
+}
+
+func (r *memoryAccountRepo) MarkUsed(_ context.Context, id uint, at time.Time) error {
+	for _, a := range r.accounts {
+		if a.ID == id {
+			a.LastUsedAt = &at
+			return nil
+		}
+	}
+	return fmt.Errorf("missing account")
 }

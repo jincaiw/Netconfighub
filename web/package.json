@@ -1,36 +1,35 @@
 {
   "name": "netconfighub-web",
   "private": true,
-  "version": "0.1.2",
+  "version": "0.1.11",
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "vue-tsc && vite build",
+    "build": "npm run typecheck && vite build",
     "preview": "vite preview",
-    "lint": "eslint . --ext .vue,.js,.jsx,.cjs,.mjs,.ts,.tsx,.cts,.mts --fix --ignore-path .gitignore",
-    "format": "prettier --write src/"
+    "lint": "eslint . --max-warnings 0",
+    "format": "prettier --write src/",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.node.json --noEmit",
+    "test:e2e": "playwright test"
   },
   "dependencies": {
     "axios": "^1.6.8",
-    "echarts": "^6.1.0",
-    "pinia": "^2.1.7",
-    "tdesign-icons-vue-next": "^0.4.4",
-    "tdesign-vue-next": "^1.20.2",
-    "vue": "^3.4.21",
-    "vue-router": "^4.3.0"
+    "lucide-react": "^0.468.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
   },
   "devDependencies": {
     "@playwright/test": "^1.60.0",
-    "@typescript-eslint/eslint-plugin": "^7.6.0",
-    "@typescript-eslint/parser": "^7.6.0",
-    "@vitejs/plugin-vue": "^6.0.7",
-    "@vue/eslint-config-typescript": "^13.0.0",
-    "eslint": "^8.57.0",
-    "eslint-config-prettier": "^9.1.0",
-    "eslint-plugin-vue": "^9.25.0",
+    "@types/react": "^18.3.33",
+    "@types/react-dom": "^18.3.7",
+    "@vitejs/plugin-react": "^5.0.4",
+    "eslint": "^10.17.0",
     "prettier": "^3.2.5",
-    "typescript": "~5.4.5",
+    "typescript": "^6.0.3",
     "vite": "^8.0.16",
-    "vue-tsc": "^2.0.11"
+    "@eslint/js": "^10.0.0",
+    "globals": "^17.0.0",
+    "typescript-eslint": "^8.76.0",
+    "@types/node": "^24.0.0"
   }
 }

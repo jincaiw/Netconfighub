@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	"time"
 
 	"github.com/netconfighub/netconfighub/internal/model"
 	"gorm.io/gorm"
@@ -35,13 +36,21 @@ func (r *deviceSFTPAccountRepoImpl) FindByDeviceID(ctx context.Context, deviceID
 	return &account, nil
 }
 
-func (r *deviceSFTPAccountRepoImpl) Update(ctx context.Context, account *model.DeviceSFTPAccount) error {
-	return r.db.WithContext(ctx).Save(account).Error
+// Update just the requested fields. A stale management form must never undo a
+// newer login, revert a password rotation or recreate a revoked credential.
+func (r *deviceSFTPAccountRepoImpl) SetStatus(ctx context.Context, id uint, status string) error {
+	return r.db.WithContext(ctx).Model(&model.DeviceSFTPAccount{}).Where("id = ?", id).Update("status", status).Error
 }
 
-// Revoke soft-deletes the account and marks it disabled in one statement, so a
-// revoked account can never authenticate even if a lookup bypasses the soft
-// delete scope.
+func (r *deviceSFTPAccountRepoImpl) ResetPassword(ctx context.Context, id uint, hash string) error {
+	res := r.db.WithContext(ctx).Model(&model.DeviceSFTPAccount{}).Where("id = ?", id).
+		Updates(map[string]any{"password_hash": hash, "status": model.SFTPAccountStatusActive})
+	if res.Error == nil && res.RowsAffected == 0 {
+		return gorm.ErrRecordNotFound
+	}
+	return res.Error
+}
+
 // Revoke removes the device's account. The row is hard-deleted rather than
 // soft-deleted so the (device_id) and (username) unique indexes stay free for a
 // replacement account; a revoked credential must never authenticate again, and
@@ -59,4 +68,10 @@ func (r *deviceSFTPAccountRepoImpl) ListByDeviceID(ctx context.Context, deviceID
 		return nil, err
 	}
 	return accounts, nil
+}
+
+func (r *deviceSFTPAccountRepoImpl) MarkUsed(ctx context.Context, id uint, at time.Time) error {
+	return r.db.WithContext(ctx).Model(&model.DeviceSFTPAccount{}).Where("id = ?", id).
+		Where("last_used_at IS NULL OR "+instantColumn(r.db, "last_used_at")+" < ?", instantValue(r.db, at)).
+		UpdateColumn("last_used_at", at.UTC()).Error
 }

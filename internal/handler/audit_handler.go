@@ -19,7 +19,7 @@ func (r *Router) listAuditLogs(c *gin.Context) {
 
 	logs, total, err := r.auditService.List(c.Request.Context(), offset, pageSize)
 	if err != nil {
-		DatabaseError(c, "查询审计日志失败")
+		DatabaseError(c, err, "查询审计日志失败")
 		return
 	}
 	PageResult(c, logs, total, page, pageSize)

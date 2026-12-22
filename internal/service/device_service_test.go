@@ -184,3 +184,7 @@ func (r *maskingDeviceRepo) FindByIP(_ context.Context, ip string) (*model.Devic
 	}
 	return nil, fmt.Errorf("not found")
 }
+
+func (r *recordingDeviceRepo) ListSchedules(context.Context, uint, int) ([]model.Device, error) {
+	return nil, nil
+}

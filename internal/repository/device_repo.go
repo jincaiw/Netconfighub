@@ -2,6 +2,8 @@ package repository
 
 import (
 	"context"
+	"fmt"
+	"strings"
 
 	"github.com/netconfighub/netconfighub/internal/model"
 	"gorm.io/gorm"
@@ -16,7 +18,34 @@ func NewDeviceRepository(db *gorm.DB) DeviceRepository {
 }
 
 func (r *deviceRepoImpl) Create(ctx context.Context, device *model.Device) error {
-	return r.db.WithContext(ctx).Create(device).Error
+	// Retain the original Git path for upgrades. A reused name must not
+	// inherit a renamed or deleted device's history.
+	enabled := device.Enabled
+	device.ConfigVendor = string(device.Vendor)
+	device.ConfigDevice = strings.TrimSpace(device.Name)
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var owned int64
+		if err := tx.Unscoped().Model(&model.Device{}).Where(
+			"(config_vendor = ? AND config_device = ?) OR ((config_device IS NULL OR config_device = '') AND vendor = ? AND TRIM(name) = ?)",
+			device.ConfigVendor, device.ConfigDevice, device.Vendor, device.ConfigDevice).Count(&owned).Error; err != nil {
+			return err
+		}
+		if err := tx.Create(device).Error; err != nil {
+			return err
+		}
+		changes := map[string]any{}
+		if owned > 0 {
+			// The synthetic first component cannot collide with a vendor.
+			changes["config_vendor"] = fmt.Sprintf("%s~%d", device.Vendor, device.ID)
+		}
+		if !enabled {
+			changes["enabled"] = false
+		}
+		if len(changes) == 0 {
+			return nil
+		}
+		return tx.Model(device).Updates(changes).Error
+	})
 }
 
 func (r *deviceRepoImpl) FindByID(ctx context.Context, id uint) (*model.Device, error) {
@@ -77,7 +106,7 @@ func (r *deviceRepoImpl) List(ctx context.Context, groupID *uint, vendor *string
 	if search != nil && *search != "" {
 		findQuery = findQuery.Where("name LIKE ? OR ip LIKE ?", "%"+*search+"%", "%"+*search+"%")
 	}
-	if err := findQuery.Preload("Group").Offset(offset).Limit(limit).Find(&devices).Error; err != nil {
+	if err := findQuery.Preload("Group").Order("id ASC").Offset(offset).Limit(limit).Find(&devices).Error; err != nil {
 		return nil, 0, err
 	}
 
@@ -85,7 +114,9 @@ func (r *deviceRepoImpl) List(ctx context.Context, groupID *uint, vendor *string
 }
 
 func (r *deviceRepoImpl) Update(ctx context.Context, device *model.Device) error {
-	return r.db.WithContext(ctx).Save(device).Error
+	// Save can insert a new row when an edit races with deletion. Only update
+	// editable fields, leaving the scheduler's last result intact.
+	return r.db.WithContext(ctx).Model(device).Select("Name", "IP", "Vendor", "Model", "Protocol", "Port", "Username", "Password", "SSHKey", "EnablePassword", "Enabled", "CollectionMode", "GroupID", "BackupInterval", "ConfigVendor", "ConfigDevice", "UpdatedAt").Updates(device).Error
 }
 
 func (r *deviceRepoImpl) Delete(ctx context.Context, id uint) error {
@@ -108,7 +139,7 @@ func (r *deviceRepoImpl) ListFailed(ctx context.Context, offset, limit int) ([]m
 		return nil, 0, err
 	}
 
-	if err := r.db.WithContext(ctx).Preload("Group").Where("last_backup_status IN ?", []string{"failed", "timeout", "retrying"}).Offset(offset).Limit(limit).Find(&devices).Error; err != nil {
+	if err := r.db.WithContext(ctx).Preload("Group").Where("last_backup_status IN ?", []string{"failed", "timeout", "retrying"}).Order(newestFirst(r.db, "last_backup_at")).Offset(offset).Limit(limit).Find(&devices).Error; err != nil {
 		return nil, 0, err
 	}
 
@@ -129,4 +160,13 @@ func (r *deviceRepoImpl) UpdateBackupState(ctx context.Context, id uint, state B
 		updates["last_backup_at"] = *state.At
 	}
 	return r.db.WithContext(ctx).Model(&model.Device{}).Where("id = ?", id).Updates(updates).Error
+}
+
+// ListSchedules never preloads credentials or associations into the scheduler.
+func (r *deviceRepoImpl) ListSchedules(ctx context.Context, after uint, limit int) ([]model.Device, error) {
+	var devices []model.Device
+	err := r.db.WithContext(ctx).Select("id, created_at, last_backup_at, backup_interval, last_backup_status").
+		Where("id > ? AND enabled = ? AND collection_mode <> ?", after, true, model.CollectionModeSFTPPush).
+		Order("id ASC").Limit(limit).Find(&devices).Error
+	return devices, err
 }

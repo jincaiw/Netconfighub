@@ -10,7 +10,16 @@ export interface Device {
   group_id?: number
   group_name?: string
   enabled: boolean
-  last_backup_status: 'success' | 'failed' | 'pending' | 'running' | 'never' | 'retrying' | 'timeout' | 'cancelled' | 'skipped'
+  last_backup_status:
+    | 'success'
+    | 'failed'
+    | 'pending'
+    | 'running'
+    | 'never'
+    | 'retrying'
+    | 'timeout'
+    | 'cancelled'
+    | 'skipped'
   last_backup_at?: string
   last_failure_reason?: string
   retry_count: number
@@ -55,7 +64,10 @@ export interface BackupTask {
   id: number
   device_id: number
   device_name?: string
-  status: 'pending' | 'running' | 'success' | 'failed' | 'retrying' | 'timeout' | 'cancelled' | 'skipped'
+  status:
+    'pending' | 'running' | 'success' | 'failed' | 'retrying' | 'timeout' | 'cancelled' | 'skipped'
+  source: 'pull' | 'sftp_push'
+  retry_at?: string | null
   started_at?: string
   finished_at?: string
   failure_reason?: string
@@ -71,6 +83,8 @@ export interface Baseline {
   group_id?: number
   scope: 'device' | 'group'
   content: string
+  device?: Pick<Device, 'id' | 'name'>
+  group?: Pick<Group, 'id' | 'name'>
   created_at: string
   updated_at: string
 }
@@ -109,6 +123,7 @@ export interface ApiToken {
   id: number
   name: string
   token?: string
+  last_used_at?: string | null
   created_at: string
   expires_at: string | null
 }
@@ -197,6 +212,7 @@ export interface SftpAccountCredentials {
 }
 
 export interface SftpStatus {
+  configured: boolean
   enabled: boolean
   listen_addr: string
   fingerprint: string
@@ -217,7 +233,7 @@ export interface SftpUpload {
   received_hash: string
   archived_at?: string
   config_hash: string
-  stored_path: string
+  retry_at?: string | null
   client_filename: string
   remote_addr: string
   error_type: string

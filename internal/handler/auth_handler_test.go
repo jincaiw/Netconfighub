@@ -30,7 +30,7 @@ func setupTestDB(t *testing.T) *gorm.DB {
 	if err != nil {
 		t.Fatalf("连接测试数据库失败: %v", err)
 	}
-	if err := db.AutoMigrate(&model.Admin{}, &model.APIToken{}, &model.Group{}, &model.Device{}, &model.BackupTask{}, &model.Baseline{}, &model.Deviation{}); err != nil {
+	if err := db.AutoMigrate(&model.Admin{}, &model.RevokedSession{}, &model.APIToken{}, &model.Group{}, &model.Device{}, &model.BackupTask{}, &model.Baseline{}, &model.Deviation{}); err != nil {
 		t.Fatalf("数据库迁移失败: %v", err)
 	}
 	return db
@@ -54,7 +54,7 @@ func setupTestRouter(db *gorm.DB) *gin.Engine {
 	deviceSvc := service.NewDeviceService(deviceRepo, groupRepo, backupTaskRepo, nil, deviationRepo, nil, nil, "test-encryption-key-32bytes!!")
 	groupSvc := service.NewGroupService(groupRepo, deviceRepo, backupTaskRepo)
 	backupSvc := service.NewBackupService(backupTaskRepo, deviceRepo, nil, nil)
-	baselineSvc := service.NewBaselineService(baselineRepo, deviceRepo, deviationRepo)
+	baselineSvc := service.NewBaselineService(baselineRepo, deviceRepo, deviationRepo, groupRepo)
 	deviationSvc := service.NewDeviationService(deviationRepo)
 	alertSvc := service.NewAlertService(alertRepo)
 
@@ -295,9 +295,15 @@ func TestAPITokenExpired(t *testing.T) {
 	tokenSvc := service.NewAPITokenService(tokenRepo)
 
 	pastTime := time.Now().Add(-1 * time.Hour)
-	_, rawToken, err := tokenSvc.Create(nil, admin.ID, "expired-token", pastTime)
+	if _, _, err := tokenSvc.Create(nil, admin.ID, "invalid", pastTime); err == nil {
+		t.Fatal("past expiration allowed")
+	}
+	token, rawToken, err := tokenSvc.Create(nil, admin.ID, "expired-token", nil)
 	if err != nil {
-		t.Fatalf("创建过期 API Token 失败: %v", err)
+		t.Fatalf("创建 API Token 失败: %v", err)
+	}
+	if err := db.Model(token).Update("expires_at", pastTime).Error; err != nil {
+		t.Fatal(err)
 	}
 
 	engine := setupTestRouter(db)
@@ -316,7 +322,7 @@ func TestMiddlewareJWTAuth(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
 	r := gin.New()
-	r.Use(middleware.JWTAuth("test-secret"))
+	r.Use(middleware.JWTAuth("test-secret", nil))
 	r.GET("/protected", func(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{"message": "ok"})
 	})
@@ -328,4 +334,42 @@ func TestMiddlewareJWTAuth(t *testing.T) {
 	if w.Code != http.StatusUnauthorized {
 		t.Fatalf("期望状态码 401，实际 %d", w.Code)
 	}
+}
+
+func TestLogoutIndependentlyRevokesLoginAndRefresh(t *testing.T) {
+	db := setupTestDB(t)
+	createTestAdmin(t, db)
+	server := setupTestRouter(db)
+	a, b := loginAndGetToken(t, server), loginAndGetToken(t, server)
+	if a == b {
+		t.Fatal("two sessions must have independent ids")
+	}
+	call := func(method, path, token string, expected int) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, "/api/v1/"+path, nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		w := httptest.NewRecorder()
+		server.ServeHTTP(w, req)
+		if w.Code != expected {
+			t.Fatalf("%s %s status %d expected %d", method, path, w.Code, expected)
+		}
+		return w
+	}
+	w := call("POST", "auth/refresh", a, 200)
+	var res struct {
+		Data loginResponse `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &res); err != nil || res.Data.Token == "" {
+		t.Fatal("refresh failed")
+	}
+	call("POST", "auth/logout", a, 200)
+	for _, session := range []string{a, res.Data.Token} {
+		call("GET", "devices", session, 401)
+		call("POST", "auth/refresh", session, 401)
+	}
+	call("GET", "devices", b, 200)
+	call("POST", "auth/refresh", b, 200)
+	// Restart with the same database.
+	server = setupTestRouter(db)
+	call("GET", "devices", a, 401)
+	call("GET", "devices", b, 200)
 }

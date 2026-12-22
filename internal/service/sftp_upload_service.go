@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -74,16 +75,17 @@ type sftpUploadServiceImpl struct {
 	started  bool
 	mu       sync.Mutex
 
-	// inflight serialises archiving per upload inside this process. The
-	// database conditional update alone cannot express "claim a row that is
-	// already in the target stage", because writing an unchanged value reports
-	// zero affected rows.
+	// A device can have multiple receipts pending, but its Git commits and
+	// device state updates must be applied in order by one worker at a time.
 	inflightMu sync.Mutex
 	inflight   map[uint]struct{}
 }
 
 func NewSFTPUploadService(deps SFTPUploadDeps) SFTPUploadService {
 	workers := deps.Workers
+	if deps.RetryDelay <= 0 {
+		deps.RetryDelay = 30 * time.Second
+	}
 	if workers <= 0 {
 		workers = 2
 	}
@@ -115,20 +117,18 @@ func (s *sftpUploadServiceImpl) RecordReceived(ctx context.Context, file Receive
 		return nil, fmt.Errorf("上传缺少暂存文件")
 	}
 
+	if file.ReceivedAt.IsZero() {
+		file.ReceivedAt = time.Now()
+	}
 	task := &model.BackupTask{
 		DeviceID:   file.DeviceID,
 		Status:     model.BackupStatusPending,
 		MaxRetries: s.maxRetries,
 		Source:     model.BackupSourceSFTPPush,
 	}
-	if err := s.backupTaskRepo.Create(ctx, task); err != nil {
-		return nil, fmt.Errorf("创建归档任务失败: %w", err)
-	}
-
 	upload := &model.SFTPUpload{
 		DeviceID:       file.DeviceID,
 		AccountID:      file.AccountID,
-		BackupTaskID:   &task.ID,
 		Stage:          model.SFTPUploadStageReceived,
 		ReceivedAt:     file.ReceivedAt,
 		ReceivedBytes:  file.Bytes,
@@ -137,7 +137,7 @@ func (s *sftpUploadServiceImpl) RecordReceived(ctx context.Context, file Receive
 		ClientFilename: file.ClientFilename,
 		RemoteAddr:     file.RemoteAddr,
 	}
-	if err := s.uploadRepo.Create(ctx, upload); err != nil {
+	if err := s.uploadRepo.CreateWithTask(ctx, upload, task); err != nil {
 		return nil, fmt.Errorf("记录上传失败: %w", err)
 	}
 
@@ -163,14 +163,14 @@ func (s *sftpUploadServiceImpl) Retry(ctx context.Context, uploadID uint) error 
 	if err != nil || upload == nil {
 		return apperr.Wrap(apperr.ErrUploadNotFound, "上传记录不存在")
 	}
-	if upload.Stage == model.SFTPUploadStageArchived {
-		return fmt.Errorf("上传已归档，无需重试")
+	if !upload.CanRetry() {
+		return fmt.Errorf("仅归档失败的上传可重试")
 	}
-	// "archiving" is included so an upload stuck by a crash can be recovered.
 	affected, err := s.uploadRepo.UpdateStage(ctx, upload.ID,
-		[]string{model.SFTPUploadStageFailed, model.SFTPUploadStageReceived, model.SFTPUploadStageArchiving},
+		[]string{model.SFTPUploadStageFailed},
 		map[string]interface{}{
 			"stage":          model.SFTPUploadStageReceived,
+			"retry_at":       nil,
 			"error_type":     "",
 			"failure_reason": "",
 		})
@@ -192,10 +192,27 @@ func (s *sftpUploadServiceImpl) StartArchiveWorkers(ctx context.Context) {
 		return
 	}
 	s.started = true
+	s.wg.Add(s.workers + 1)
 	s.mu.Unlock()
+	go func() {
+		defer s.wg.Done()
+		ticker := time.NewTicker(max(100*time.Millisecond, min(time.Second, s.retryDelay)))
+		defer ticker.Stop()
+		for {
+			select {
+			case <-s.stopCh:
+				return
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				if _, err := s.RecoverPending(ctx); err != nil && ctx.Err() == nil {
+					log.Printf("SFTP 恢复扫描失败: %v", err)
+				}
+			}
+		}
+	}()
 
 	for i := 0; i < s.workers; i++ {
-		s.wg.Add(1)
 		go s.worker(ctx, i)
 	}
 }
@@ -238,62 +255,66 @@ func (s *sftpUploadServiceImpl) Stop(ctx context.Context) error {
 
 // RecoverPending re-queues uploads that were interrupted mid-flight.
 func (s *sftpUploadServiceImpl) RecoverPending(ctx context.Context) (int, error) {
-	uploads, err := s.uploadRepo.ListByStage(ctx,
-		[]string{model.SFTPUploadStageReceived, model.SFTPUploadStageArchiving}, 500)
+	uploads, err := s.uploadRepo.ListDue(ctx, time.Now(), cap(s.queue))
 	if err != nil {
 		return 0, fmt.Errorf("扫描待归档上传失败: %w", err)
 	}
-
 	queued := 0
 	for _, upload := range uploads {
-		if upload.RetryCount >= s.maxRetries {
-			continue
+		if !s.enqueue(upload.ID) {
+			break
 		}
-		s.enqueue(upload.ID)
 		queued++
-	}
-	if queued > 0 {
-		log.Printf("SFTP 恢复扫描：重新排队 %d 条待归档上传", queued)
 	}
 	return queued, nil
 }
 
-// enqueue hands an upload to the workers without ever blocking the caller: a
-// full queue simply leaves the record for the recovery scan.
-func (s *sftpUploadServiceImpl) enqueue(uploadID uint) {
+// A full queue leaves the record for the next recovery scan.
+func (s *sftpUploadServiceImpl) enqueue(id uint) bool {
 	select {
-	case s.queue <- uploadID:
+	case <-s.stopCh:
+		return false
+	case s.queue <- id:
+		return true
 	default:
-		log.Printf("SFTP 归档队列已满，上传 %d 留待恢复扫描", uploadID)
+		return false
 	}
 }
 
 // archive moves one received upload through the shared ingest pipeline.
 func (s *sftpUploadServiceImpl) archive(ctx context.Context, uploadID uint) {
+	receipt, err := s.uploadRepo.FindByID(ctx, uploadID)
+	if err != nil || receipt == nil || !s.claimInflight(receipt.DeviceID) {
+		return
+	}
+	defer s.releaseInflight(receipt.DeviceID)
+	// Re-read after taking the device slot. A duplicate queue entry may
+	// have been processed while the worker was looking up its owner.
 	upload, err := s.uploadRepo.FindByID(ctx, uploadID)
 	if err != nil || upload == nil {
-		log.Printf("SFTP 归档跳过：上传 %d 不存在", uploadID)
 		return
 	}
-	if upload.Stage == model.SFTPUploadStageArchived {
+	if upload.Stage != model.SFTPUploadStageReceived && upload.Stage != model.SFTPUploadStageArchiving {
+		return
+	}
+	if upload.RetryAt != nil && time.Now().Before(*upload.RetryAt) {
 		return
 	}
 
-	// Only one goroutine in this process may archive a given upload. A row left
-	// in "archiving" by a crash is re-queued by the recovery scan and must still
-	// be archivable, which a pure "received/failed -> archiving" compare-and-set
-	// cannot express: writing an unchanged stage reports zero affected rows.
-	if !s.claimInflight(uploadID) {
+	blocked, superseded, err := s.uploadRepo.ArchiveOrder(ctx, upload, time.Now())
+	if err != nil {
+		log.Printf("检查 SFTP 归档顺序失败 [uploadID=%d]: %v", uploadID, err)
 		return
 	}
-	defer s.releaseInflight(uploadID)
-
+	if blocked {
+		return
+	} // the recovery scan picks this up after the older receipt
 	// Move a fresh row into "archiving" so the stage reflects reality while the
 	// Git write and downstream side effects run.
 	if upload.Stage != model.SFTPUploadStageArchiving {
 		claimed, err := s.uploadRepo.UpdateStage(ctx, uploadID,
-			[]string{model.SFTPUploadStageReceived, model.SFTPUploadStageFailed},
-			map[string]interface{}{"stage": model.SFTPUploadStageArchiving})
+			[]string{model.SFTPUploadStageReceived},
+			map[string]interface{}{"stage": model.SFTPUploadStageArchiving, "retry_at": nil})
 		if err != nil {
 			log.Printf("SFTP 归档认领失败 [uploadID=%d]: %v", uploadID, err)
 			return
@@ -304,12 +325,49 @@ func (s *sftpUploadServiceImpl) archive(ctx context.Context, uploadID uint) {
 		}
 	}
 
+	if upload.BackupTaskID != nil {
+		task, err := s.backupTaskRepo.FindByID(ctx, *upload.BackupTaskID)
+		if err != nil {
+			s.fail(ctx, upload, model.SFTPUploadErrorDB, err)
+			return
+		}
+		if task.Status == model.BackupStatusSuccess && task.ConfigHash != "" {
+			// The process exited after commit but before marking the upload.
+			// Do not emit duplicate baseline comparisons, hooks or alerts.
+			s.finishArchive(ctx, upload, task.ConfigHash)
+			return
+		}
+		if superseded {
+			s.skipSuperseded(ctx, upload)
+			return
+		}
+		start := time.Now()
+		task.StartedAt = &start
+		task.Status = model.BackupStatusRunning
+		task.FinishedAt = nil
+		task.RetryAt = nil
+		task.FailureReason = ""
+		task.ErrorType = ""
+		if err := s.backupTaskRepo.Update(ctx, task); err != nil {
+			s.fail(ctx, upload, model.SFTPUploadErrorDB, err)
+			return
+		}
+	}
+
+	if superseded {
+		s.skipSuperseded(ctx, upload)
+		return
+	}
 	device, err := s.deviceRepo.FindByID(ctx, upload.DeviceID)
 	if err != nil || device == nil {
 		s.fail(ctx, upload, model.SFTPUploadErrorDB, fmt.Errorf("设备不存在"))
 		return
 	}
 
+	if !device.Enabled || device.CollectionMode != model.CollectionModeSFTPPush {
+		s.fail(ctx, upload, model.SFTPUploadErrorContent, fmt.Errorf("设备已禁用或不再使用 SFTP 上传"))
+		return
+	}
 	content, err := os.ReadFile(upload.StoredPath)
 	if err != nil {
 		s.fail(ctx, upload, model.SFTPUploadErrorContent, fmt.Errorf("读取暂存文件失败: %w", err))
@@ -344,16 +402,26 @@ func (s *sftpUploadServiceImpl) archive(ctx context.Context, uploadID uint) {
 		return
 	}
 
+	s.finishArchive(ctx, upload, result.ConfigHash)
+}
+
+func (s *sftpUploadServiceImpl) skipSuperseded(ctx context.Context, upload *model.SFTPUpload) {
+	if err := s.uploadRepo.SkipSuperseded(ctx, upload, "已有更新的配置归档，已跳过旧上传并保留暂存文件"); err != nil {
+		log.Printf("跳过旧上传失败 [uploadID=%d]: %v", upload.ID, err)
+	}
+}
+
+func (s *sftpUploadServiceImpl) finishArchive(ctx context.Context, upload *model.SFTPUpload, hash string) {
 	now := time.Now()
-	if _, err := s.uploadRepo.UpdateStage(ctx, upload.ID,
+	if n, err := s.uploadRepo.UpdateStage(ctx, upload.ID,
 		[]string{model.SFTPUploadStageArchiving},
 		map[string]interface{}{
 			"stage":          model.SFTPUploadStageArchived,
-			"config_hash":    result.ConfigHash,
+			"config_hash":    hash,
 			"archived_at":    &now,
 			"error_type":     "",
 			"failure_reason": "",
-		}); err != nil {
+		}); err != nil || n != 1 {
 		log.Printf("SFTP 归档状态更新失败 [uploadID=%d]: %v", upload.ID, err)
 		return
 	}
@@ -364,43 +432,45 @@ func (s *sftpUploadServiceImpl) archive(ctx context.Context, uploadID uint) {
 	}
 }
 
-// fail records an archive failure without touching the device success state.
+// Only transient storage failures are retried automatically. Invalid
+// content is left intact for an operator to inspect.
 func (s *sftpUploadServiceImpl) fail(ctx context.Context, upload *model.SFTPUpload, errorType string, cause error) {
-	if _, err := s.uploadRepo.UpdateStage(ctx, upload.ID,
-		[]string{model.SFTPUploadStageArchiving, model.SFTPUploadStageReceived},
-		map[string]interface{}{
-			"stage":          model.SFTPUploadStageFailed,
-			"error_type":     errorType,
-			"failure_reason": truncateReason(cause.Error()),
-		}); err != nil {
+	if ctx.Err() != nil {
+		return
+	} // leave archiving rows recoverable on restart
+	upload.RetryCount++
+	upload.RetryAt = nil
+	stage := model.SFTPUploadStageFailed
+	if errorType != model.SFTPUploadErrorContent && upload.RetryCount < s.maxRetries {
+		at := time.Now().UTC().Add(s.retryDelay)
+		upload.RetryAt = &at
+		stage = model.SFTPUploadStageReceived
+	}
+	s.markTaskFailed(ctx, upload, errorType, cause)
+	if _, err := s.uploadRepo.UpdateStage(ctx, upload.ID, []string{model.SFTPUploadStageArchiving}, map[string]interface{}{
+		"stage": stage, "error_type": errorType, "failure_reason": truncateReason(cause.Error()),
+		"retry_count": upload.RetryCount, "retry_at": upload.RetryAt,
+	}); err != nil {
 		log.Printf("SFTP 归档失败状态写入失败 [uploadID=%d]: %v", upload.ID, err)
 	}
-	if err := s.uploadRepo.IncrementRetry(ctx, upload.ID); err != nil {
-		log.Printf("SFTP 归档重试计数失败 [uploadID=%d]: %v", upload.ID, err)
-	}
-
-	// The backup task must not stay "pending" forever: an archive failure is a
-	// failed backup from the operator's point of view.
-	s.markTaskFailed(ctx, upload, errorType, cause)
-
 	log.Printf("SFTP 归档失败 [uploadID=%d, deviceID=%d]: %v", upload.ID, upload.DeviceID, cause)
 }
 
-// claimInflight reserves the archive slot for one upload.
-func (s *sftpUploadServiceImpl) claimInflight(uploadID uint) bool {
+// claimInflight reserves the archive slot for one device.
+func (s *sftpUploadServiceImpl) claimInflight(deviceID uint) bool {
 	s.inflightMu.Lock()
 	defer s.inflightMu.Unlock()
-	if _, busy := s.inflight[uploadID]; busy {
+	if _, busy := s.inflight[deviceID]; busy {
 		return false
 	}
-	s.inflight[uploadID] = struct{}{}
+	s.inflight[deviceID] = struct{}{}
 	return true
 }
 
-func (s *sftpUploadServiceImpl) releaseInflight(uploadID uint) {
+func (s *sftpUploadServiceImpl) releaseInflight(deviceID uint) {
 	s.inflightMu.Lock()
 	defer s.inflightMu.Unlock()
-	delete(s.inflight, uploadID)
+	delete(s.inflight, deviceID)
 }
 
 // markTaskFailed records the failure on the related backup task so task history
@@ -413,11 +483,25 @@ func (s *sftpUploadServiceImpl) markTaskFailed(ctx context.Context, upload *mode
 	if err != nil || task == nil {
 		return
 	}
+	now := time.Now()
 	task.Status = model.BackupStatusFailed
+	task.FinishedAt = &now
+	task.RetryAt = upload.RetryAt
+	task.RetryCount = upload.RetryCount
+	if task.RetryAt != nil {
+		task.Status = model.BackupStatusRetrying
+		task.FinishedAt = nil
+	}
 	task.ErrorType = errorType
 	task.FailureReason = truncateReason(cause.Error())
 	if err := s.backupTaskRepo.Update(ctx, task); err != nil {
 		log.Printf("更新归档任务失败 [taskID=%d]: %v", task.ID, err)
+	}
+	device, err := s.deviceRepo.FindByID(ctx, upload.DeviceID)
+	if err == nil && device.CollectionMode == model.CollectionModeSFTPPush && (device.LastBackupAt == nil || !device.LastBackupAt.After(upload.ReceivedAt) || device.LastBackupStatus == string(model.BackupStatusRetrying)) {
+		if err = s.deviceRepo.UpdateBackupState(ctx, upload.DeviceID, repository.BackupStateUpdate{Status: string(task.Status), At: &now, FailureReason: task.FailureReason, RetryCount: task.RetryCount}); err != nil {
+			log.Printf("更新归档设备状态失败: %v", err)
+		}
 	}
 }
 
@@ -425,9 +509,12 @@ func classifyIngestError(err error) string {
 	if err == nil {
 		return ""
 	}
+	if errors.Is(err, apperr.ErrConfigEmpty) {
+		return model.SFTPUploadErrorContent
+	}
 	msg := err.Error()
 	switch {
-	case containsAny(msg, "Git", "git"):
+	case errors.Is(err, apperr.ErrGitCommit), containsAny(msg, "Git", "git"):
 		return model.SFTPUploadErrorGitCommit
 	default:
 		return model.SFTPUploadErrorDB
@@ -452,5 +539,5 @@ func truncateReason(reason string) string {
 	if len(reason) <= maxLen {
 		return reason
 	}
-	return reason[:maxLen]
+	return strings.ToValidUTF8(reason[:maxLen], "")
 }

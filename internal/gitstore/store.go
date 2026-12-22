@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -46,6 +47,9 @@ type DiffResult struct {
 }
 
 type Store struct {
+	mu              sync.Mutex // serialize shared index, worktree, git-crypt and repository access
+	lifecycle       sync.Mutex
+	stopped         bool
 	repoPath        string
 	authorName      string
 	authorEmail     string
@@ -66,6 +70,22 @@ func NewStore(repoPath, authorName, authorEmail, gpgSignKey string, gitCryptEnab
 		gitCryptEnabled: gitCryptEnabled,
 		gitCryptKeyFile: gitCryptKeyFile,
 		writeQueue:      make(chan writeRequest, 256),
+	}
+
+	if gitCryptEnabled {
+		if gitCryptKeyFile == "" {
+			return nil, fmt.Errorf("启用 git-crypt 时必须设置 git.git_crypt_key_file")
+		}
+		if _, err := exec.LookPath("git-crypt"); err != nil {
+			return nil, fmt.Errorf("无法启动 git-crypt: %w", err)
+		}
+		if !filepath.IsAbs(gitCryptKeyFile) {
+			// Match the previous unlock command's working directory.
+			s.gitCryptKeyFile = filepath.Join(repoPath, gitCryptKeyFile)
+		}
+		if info, err := os.Stat(s.gitCryptKeyFile); err != nil || !info.Mode().IsRegular() {
+			return nil, fmt.Errorf("无法读取 git-crypt 密钥文件")
+		}
 	}
 
 	if err := os.MkdirAll(repoPath, 0755); err != nil {
@@ -98,6 +118,11 @@ func NewStore(repoPath, authorName, authorEmail, gpgSignKey string, gitCryptEnab
 }
 
 func (s *Store) Start() {
+	s.lifecycle.Lock()
+	defer s.lifecycle.Unlock()
+	if s.cancel != nil || s.stopped {
+		return
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	s.cancel = cancel
 	s.wg.Add(1)
@@ -105,6 +130,12 @@ func (s *Store) Start() {
 }
 
 func (s *Store) Stop() {
+	s.lifecycle.Lock()
+	defer s.lifecycle.Unlock()
+	if s.stopped {
+		return
+	}
+	s.stopped = true
 	if s.cancel != nil {
 		s.cancel()
 	}
@@ -121,7 +152,13 @@ func (s *Store) writeLoop(_ context.Context) {
 }
 
 func (s *Store) WriteConfigAsync(groupName, deviceName, content string) (string, error) {
+	s.lifecycle.Lock()
+	if s.stopped {
+		s.lifecycle.Unlock()
+		return "", fmt.Errorf("Git 存储已停止")
+	}
 	if s.cancel == nil {
+		s.lifecycle.Unlock()
 		return s.WriteConfig(groupName, deviceName, content)
 	}
 	req := writeRequest{
@@ -131,6 +168,7 @@ func (s *Store) WriteConfigAsync(groupName, deviceName, content string) (string,
 		resultChan: make(chan writeResult, 1),
 	}
 	s.writeQueue <- req
+	s.lifecycle.Unlock()
 	result := <-req.resultChan
 	return result.configHash, result.err
 }
@@ -163,112 +201,134 @@ func loadSignKey(keyPath string) (*openpgp.Entity, error) {
 	return entity, nil
 }
 
-func (s *Store) gitCryptUnlock() error {
-	if !s.gitCryptEnabled || s.gitCryptKeyFile == "" {
-		return nil
+// go-git writes blobs directly and does not run Git's clean/smudge filters.
+// Apply the installed git-crypt filters to the contents, with no plaintext
+// working tree or repository-wide unlock window.
+const gitCryptHeader = "\x00GITCRYPT\x00"
+
+func (s *Store) filterConfig(filter, content string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "git-crypt", filter, "--key-file", s.gitCryptKeyFile)
+	cmd.Stdin = strings.NewReader(content)
+	out, err := cmd.Output()
+	if err != nil {
+		return "", fmt.Errorf("git-crypt %s 失败: %w", filter, err)
 	}
-	cmd := exec.Command("git-crypt", "unlock", s.gitCryptKeyFile)
-	cmd.Dir = s.repoPath
-	if output, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("git-crypt unlock 失败: %s: %w", string(output), err)
+	if filter == "clean" && !bytes.HasPrefix(out, []byte(gitCryptHeader)) {
+		return "", fmt.Errorf("git-crypt 未生成加密配置")
 	}
-	return nil
+	return string(out), nil
 }
 
-func (s *Store) gitCryptLock() error {
+func (s *Store) decodeConfig(raw string) (string, error) {
+	if !strings.HasPrefix(raw, gitCryptHeader) {
+		// Historical plaintext commits are readable after enabling encryption.
+		return raw, nil
+	}
 	if !s.gitCryptEnabled {
-		return nil
+		return "", fmt.Errorf("配置已加密，请启用 git-crypt 并提供原密钥")
 	}
-	cmd := exec.Command("git-crypt", "lock")
-	cmd.Dir = s.repoPath
-	if output, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("git-crypt lock 失败: %s: %w", string(output), err)
-	}
-	return nil
+	return s.filterConfig("smudge", raw)
 }
 
-// lockWithLog re-locks the repository and records any failure. Previously every
-// gitCryptLock call in WriteConfig discarded its error silently.
-func (s *Store) lockWithLog() {
-	if err := s.gitCryptLock(); err != nil {
-		log.Printf("git-crypt 重新锁定失败: %v", err)
-	}
+// Snapshot identifies the exact committed tree for a backup, including a
+// successful unchanged backup. Hash identifies the file contents.
+type Snapshot struct {
+	Revision string
+	Hash     string
+	Changed  bool
 }
 
 func (s *Store) WriteConfig(groupName, deviceName, content string) (string, error) {
+	saved, err := s.WriteSnapshot(groupName, deviceName, content)
+	if err != nil || !saved.Changed {
+		return "", err
+	}
+	return saved.Hash, nil
+}
+
+func (s *Store) WriteSnapshot(groupName, deviceName, content string) (Snapshot, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if strings.TrimSpace(content) == "" {
+		return Snapshot{}, apperr.Wrap(apperr.ErrConfigEmpty, "配置内容为空")
+	}
 	groupName, deviceName, err := safeConfigPathComponents(groupName, deviceName)
 	if err != nil {
-		return "", err
+		return Snapshot{}, err
 	}
-
-	if err := s.gitCryptUnlock(); err != nil {
-		return "", err
+	path := filepath.ToSlash(filepath.Join(groupName, deviceName, "running-config.txt"))
+	full := filepath.Join(s.repoPath, path)
+	sum := sha256.Sum256([]byte(content))
+	saved := Snapshot{Hash: hex.EncodeToString(sum[:])}
+	// A previous failed commit may have left this exact file on disk.
+	// Dedupe only against the committed tree.
+	head, err := s.repo.Head()
+	if err == nil {
+		raw, err := s.readRawRevision(path, head.Hash())
+		if err == nil {
+			existing, err := s.decodeConfig(raw)
+			if err != nil {
+				return Snapshot{}, err
+			}
+			// After enabling encryption, commit a protected version even
+			// when the previous plaintext configuration is unchanged.
+			if existing == content && (!s.gitCryptEnabled || strings.HasPrefix(raw, gitCryptHeader)) {
+				saved.Revision = head.Hash().String()
+				return saved, nil
+			}
+		}
+		if err != nil && !errors.Is(err, object.ErrFileNotFound) {
+			return Snapshot{}, err
+		}
+	} else if !errors.Is(err, plumbing.ErrReferenceNotFound) {
+		return Snapshot{}, err
 	}
-
-	filePath := filepath.Join(groupName, deviceName, "running-config.txt")
-	fullPath := filepath.Join(s.repoPath, filePath)
-
-	dir := filepath.Dir(fullPath)
-	if err := os.MkdirAll(dir, 0755); err != nil {
-		s.lockWithLog()
-		return "", fmt.Errorf("创建配置目录失败: %w", err)
+	if err := os.MkdirAll(filepath.Dir(full), 0755); err != nil {
+		return Snapshot{}, fmt.Errorf("创建配置目录失败: %w", err)
 	}
-
-	hash := sha256.Sum256([]byte(content))
-	configHash := hex.EncodeToString(hash[:])
-
-	existingContent, err := s.ReadLatestConfig(groupName, deviceName)
-	if err == nil && existingContent == content {
-		s.lockWithLog()
-		return "", nil
-	}
-
-	if err := os.WriteFile(fullPath, []byte(content), 0644); err != nil {
-		s.lockWithLog()
-		return "", fmt.Errorf("写入配置文件失败: %w", err)
-	}
-
 	worktree, err := s.repo.Worktree()
 	if err != nil {
-		s.lockWithLog()
-		return configHash, fmt.Errorf("获取工作树失败: %w", err)
+		return Snapshot{}, fmt.Errorf("获取工作树失败: %w", err)
 	}
-
-	_, err = worktree.Add(filePath)
+	// Restore the index on failure so a later backup cannot include an
+	// unrelated half-written configuration.
+	previous, err := s.repo.Storer.Index()
 	if err != nil {
-		s.lockWithLog()
-		return configHash, fmt.Errorf("暂存文件失败: %w", err)
+		return Snapshot{}, fmt.Errorf("读取 Git 索引失败: %w", err)
 	}
-
-	timestamp := time.Now().Format(time.RFC3339)
-	commitMsg := fmt.Sprintf("backup: %s/%s - %s", groupName, deviceName, timestamp)
-
-	commitOpts := &git.CommitOptions{
-		Author: &object.Signature{
-			Name:  s.authorName,
-			Email: s.authorEmail,
-			When:  time.Now(),
-		},
-	}
-	if s.signKey != nil {
-		commitOpts.SignKey = s.signKey
-	}
-
-	_, err = worktree.Commit(commitMsg, commitOpts)
-	if err != nil {
-		if err.Error() == "nothing to commit" {
-			s.lockWithLog()
-			return "", nil
+	stored := content
+	if s.gitCryptEnabled {
+		stored, err = s.filterConfig("clean", content)
+		if err != nil {
+			return Snapshot{}, err
 		}
-		s.lockWithLog()
-		return configHash, apperr.WrapCause(apperr.ErrGitCommit, err, "提交变更失败: %v", err)
 	}
-
-	s.lockWithLog()
-	return configHash, nil
+	if err := os.WriteFile(full, []byte(stored), 0600); err != nil {
+		return Snapshot{}, fmt.Errorf("写入配置文件失败: %w", err)
+	}
+	if _, err = worktree.Add(path); err != nil {
+		return Snapshot{}, fmt.Errorf("暂存文件失败: %w", err)
+	}
+	now := time.Now()
+	msg := fmt.Sprintf("backup: %s/%s - %s", groupName, deviceName, now.Format(time.RFC3339))
+	opts := &git.CommitOptions{Author: &object.Signature{Name: s.authorName, Email: s.authorEmail, When: now}, SignKey: s.signKey}
+	revision, err := worktree.Commit(msg, opts)
+	if err != nil {
+		if restoreErr := s.repo.Storer.SetIndex(previous); restoreErr != nil {
+			log.Printf("恢复 Git 索引失败: %v", restoreErr)
+		}
+		return Snapshot{}, apperr.WrapCause(apperr.ErrGitCommit, err, "提交变更失败: %v", err)
+	}
+	saved.Revision = revision.String()
+	saved.Changed = true
+	return saved, nil
 }
 
 func (s *Store) ConfigHistory(groupName, deviceName string, limit int) ([]*object.Commit, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	groupName, deviceName, err := safeConfigPathComponents(groupName, deviceName)
 	if err != nil {
 		return nil, err
@@ -283,6 +343,9 @@ func (s *Store) ConfigHistory(groupName, deviceName string, limit int) ([]*objec
 	}
 
 	refs, err := s.repo.Log(logOpts)
+	if errors.Is(err, plumbing.ErrReferenceNotFound) {
+		return []*object.Commit{}, nil
+	}
 	if err != nil {
 		return nil, fmt.Errorf("获取提交日志失败: %w", err)
 	}
@@ -306,15 +369,12 @@ func (s *Store) ConfigHistory(groupName, deviceName string, limit int) ([]*objec
 }
 
 func (s *Store) ReadConfigAtRevision(groupName, deviceName, hash string) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	groupName, deviceName, err := safeConfigPathComponents(groupName, deviceName)
 	if err != nil {
 		return "", err
 	}
-
-	if err := s.gitCryptUnlock(); err != nil {
-		return "", err
-	}
-	defer s.lockWithLog()
 
 	filePath := filepath.Join(groupName, deviceName, "running-config.txt")
 
@@ -323,7 +383,15 @@ func (s *Store) ReadConfigAtRevision(groupName, deviceName, hash string) (string
 		return "", fmt.Errorf("解析版本号失败: %w", err)
 	}
 
-	commit, err := s.repo.CommitObject(*rev)
+	raw, err := s.readRawRevision(filepath.ToSlash(filePath), *rev)
+	if err != nil {
+		return "", err
+	}
+	return s.decodeConfig(raw)
+}
+
+func (s *Store) readRawRevision(filePath string, rev plumbing.Hash) (string, error) {
+	commit, err := s.repo.CommitObject(rev)
 	if err != nil {
 		return "", fmt.Errorf("获取提交对象失败: %w", err)
 	}
@@ -347,31 +415,35 @@ func (s *Store) ReadConfigAtRevision(groupName, deviceName, hash string) (string
 }
 
 func (s *Store) ReadLatestConfig(groupName, deviceName string) (string, error) {
-	groupName, deviceName, err := safeConfigPathComponents(groupName, deviceName)
+	return s.ReadConfigAtRevision(groupName, deviceName, "HEAD")
+}
+
+// ReadByContentHash resolves tasks created before revision tracking. Never
+// substitute a newer file when a historical object is unavailable.
+func (s *Store) ReadByContentHash(groupName, deviceName, hash string) (string, error) {
+	if len(hash) != sha256.Size*2 {
+		return "", fmt.Errorf("备份缺少有效的内容哈希")
+	}
+	history, err := s.ConfigHistory(groupName, deviceName, 0)
 	if err != nil {
 		return "", err
 	}
-
-	if err := s.gitCryptUnlock(); err != nil {
-		return "", err
-	}
-	defer s.lockWithLog()
-
-	filePath := filepath.Join(groupName, deviceName, "running-config.txt")
-	fullPath := filepath.Join(s.repoPath, filePath)
-
-	data, err := os.ReadFile(fullPath)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return "", fmt.Errorf("配置文件不存在")
+	for _, commit := range history {
+		content, err := s.ReadConfigAtRevision(groupName, deviceName, commit.Hash.String())
+		if err != nil {
+			return "", err
 		}
-		return "", fmt.Errorf("读取配置文件失败: %w", err)
+		sum := sha256.Sum256([]byte(content))
+		if hex.EncodeToString(sum[:]) == hash {
+			return content, nil
+		}
 	}
-
-	return string(data), nil
+	return "", fmt.Errorf("找不到与该任务匹配的已提交配置")
 }
 
 func (s *Store) ListDeviceConfigs() ([]DeviceInfo, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	var devices []DeviceInfo
 
 	groupDirs, err := os.ReadDir(s.repoPath)
@@ -447,6 +519,8 @@ func safePathComponent(label, value string) error {
 }
 
 func (s *Store) Push(remote, branch string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	cmd := exec.Command("git", "push", remote, branch)
 	cmd.Dir = s.repoPath
 	if output, err := cmd.CombinedOutput(); err != nil {

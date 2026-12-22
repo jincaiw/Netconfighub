@@ -27,7 +27,7 @@ func setupBaselineTestService(t *testing.T, db *gorm.DB) BaselineService {
 	baselineRepo := repository.NewBaselineRepository(db)
 	deviceRepo := repository.NewDeviceRepository(db)
 	deviationRepo := repository.NewDeviationRepository(db)
-	return NewBaselineService(baselineRepo, deviceRepo, deviationRepo)
+	return NewBaselineService(baselineRepo, deviceRepo, deviationRepo, repository.NewGroupRepository(db))
 }
 
 func TestCreateDeviceBaseline(t *testing.T) {

@@ -22,7 +22,7 @@ func setupAlertTestDB(t *testing.T) *gorm.DB {
 	if err != nil {
 		t.Fatalf("连接测试数据库失败: %v", err)
 	}
-	if err := db.AutoMigrate(&model.Admin{}, &model.APIToken{}, &model.Group{}, &model.Device{}, &model.BackupTask{}, &model.Baseline{}, &model.Deviation{}, &model.Alert{}); err != nil {
+	if err := db.AutoMigrate(&model.Admin{}, &model.RevokedSession{}, &model.APIToken{}, &model.Group{}, &model.Device{}, &model.BackupTask{}, &model.Baseline{}, &model.Deviation{}, &model.Alert{}); err != nil {
 		t.Fatalf("数据库迁移失败: %v", err)
 	}
 	return db
@@ -50,7 +50,7 @@ func setupAlertTestEnv(t *testing.T) (*gorm.DB, *gin.Engine, string) {
 	deviceSvc := service.NewDeviceService(deviceRepo, groupRepo, backupTaskRepo, nil, deviationRepo, nil, nil, "test-encryption-key-32bytes!!")
 	groupSvc := service.NewGroupService(groupRepo, deviceRepo, backupTaskRepo)
 	backupSvc := service.NewBackupService(backupTaskRepo, deviceRepo, nil, nil)
-	baselineSvc := service.NewBaselineService(baselineRepo, deviceRepo, deviationRepo)
+	baselineSvc := service.NewBaselineService(baselineRepo, deviceRepo, deviationRepo, groupRepo)
 	deviationSvc := service.NewDeviationService(deviationRepo)
 	alertSvc := service.NewAlertService(alertRepo)
 

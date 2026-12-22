@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"strings"
 
 	hookExecutor "github.com/netconfighub/netconfighub/internal/hook"
 	"github.com/netconfighub/netconfighub/internal/model"
@@ -20,23 +21,36 @@ type HookService interface {
 }
 
 type hookServiceImpl struct {
-	hookRepo repository.HookRepository
-	hookSem  chan struct{}
+	hookRepo  repository.HookRepository
+	hookSem   chan struct{}
+	configDir string
 }
 
-func NewHookService(hookRepo repository.HookRepository) HookService {
+func NewHookService(hookRepo repository.HookRepository, configDir string) HookService {
 	return &hookServiceImpl{
-		hookRepo: hookRepo,
-		hookSem:  make(chan struct{}, 10),
+		hookRepo:  hookRepo,
+		configDir: configDir,
+		hookSem:   make(chan struct{}, 10),
 	}
+}
+
+func validateHook(h *model.Hook) error {
+	if h.Type != "exec" && h.Type != "git_push" && h.Type != "webhook" {
+		return fmt.Errorf("无效的 Hook 类型")
+	}
+	if strings.TrimSpace(h.Name) == "" || strings.TrimSpace(h.Events) == "" {
+		return fmt.Errorf("Hook 名称及事件不能为空")
+	}
+	cfg, err := hookExecutor.ParseConfig(h.Config)
+	if err != nil || h.Type == "webhook" && cfg.URL == "" || h.Type == "exec" && cfg.Command == "" || h.Type == "git_push" && cfg.Remote == "" {
+		return fmt.Errorf("Hook 配置无效")
+	}
+	return nil
 }
 
 func (s *hookServiceImpl) Create(ctx context.Context, hook *model.Hook) (*model.Hook, error) {
-	if hook.Type != "exec" && hook.Type != "git_push" && hook.Type != "webhook" {
-		return nil, fmt.Errorf("无效的 Hook 类型，支持: exec, git_push, webhook")
-	}
-	if hook.Name == "" {
-		return nil, fmt.Errorf("Hook 名称不能为空")
+	if err := validateHook(hook); err != nil {
+		return nil, err
 	}
 	if err := s.hookRepo.Create(ctx, hook); err != nil {
 		return nil, err
@@ -60,6 +74,9 @@ func (s *hookServiceImpl) Update(ctx context.Context, id uint, hook *model.Hook)
 	existing, err := s.hookRepo.FindByID(ctx, id)
 	if err != nil {
 		return nil, fmt.Errorf("Hook 不存在")
+	}
+	if err := validateHook(hook); err != nil {
+		return nil, err
 	}
 	existing.Name = hook.Name
 	existing.Type = hook.Type
@@ -107,7 +124,9 @@ func (s *hookServiceImpl) ExecuteHooks(ctx context.Context, event string, payloa
 						log.Printf("Git Push Hook panic [hookID=%d]: %v", h.ID, r)
 					}
 				}()
-				hookExecutor.ExecuteGitPushHook(h, payload)
+				if err := hookExecutor.ExecuteGitPushHook(h, s.configDir); err != nil {
+					log.Printf("Git Push Hook 执行失败 [hookID=%d]: %v", h.ID, err)
+				}
 			}()
 		case "webhook":
 			go func() {

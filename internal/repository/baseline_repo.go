@@ -43,7 +43,7 @@ func (r *baselineRepoImpl) List(ctx context.Context, scope *model.BaselineScope,
 	if scope != nil {
 		findQuery = findQuery.Where("scope = ?", *scope)
 	}
-	if err := findQuery.Preload("Device").Preload("Group").Offset(offset).Limit(limit).Order("created_at DESC").Find(&baselines).Error; err != nil {
+	if err := findQuery.Preload("Device").Preload("Group").Offset(offset).Limit(limit).Order(newestFirst(r.db, "created_at")).Find(&baselines).Error; err != nil {
 		return nil, 0, err
 	}
 
@@ -51,7 +51,7 @@ func (r *baselineRepoImpl) List(ctx context.Context, scope *model.BaselineScope,
 }
 
 func (r *baselineRepoImpl) Update(ctx context.Context, baseline *model.Baseline) error {
-	return r.db.WithContext(ctx).Save(baseline).Error
+	return r.db.WithContext(ctx).Model(baseline).Update("content", baseline.Content).Error
 }
 
 func (r *baselineRepoImpl) Delete(ctx context.Context, id uint) error {

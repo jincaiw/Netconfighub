@@ -2,12 +2,12 @@
 
 中文 | [English](README.md)
 
-NetConfigHub 是面向中小型网络运维团队的网络设备配置备份与管理平台。它包含 Go 后端、内嵌 Vue Web UI、REST API、手动/定时备份任务、Git 配置版本管理、基线比对、告警、Hook、审计日志和 API Token 访问能力。
+NetConfigHub 是面向中小型网络运维团队的网络设备配置备份与管理平台。它包含 Go 后端、内嵌 React + TypeScript 控制台、REST API、手动/定时备份任务、Git 配置版本管理、基线比对、告警、Hook、审计日志和 API Token 访问能力。
 
 ## 功能
 
 - 设备新增、编辑、删除、启用/禁用、分组、导入和导出。
-- 支持 Cisco、Huawei、H3C、Ruijie 风格设备的 SSH/Telnet 采集框架。
+- 支持 Cisco IOS、华为 VRP、H3C Comware、锐捷 RG-OS 的 SSH/Telnet 拉取和设备主动 SFTP 上传。
 - 手动和定时备份任务，支持重试。
 - Git 存储设备配置，提供历史和 Diff API。
 - 基线管理和偏差报告。
@@ -16,7 +16,9 @@ NetConfigHub 是面向中小型网络运维团队的网络设备配置备份与�
 - 默认 SQLite，支持 MySQL 配置。
 - 提供 Docker Compose 和 systemd 部署示例。
 
-## Demo 截图
+[技术架构、备份流程、时间口径与升级说明](docs/architecture.zh-CN.md)
+
+## 控制台截图（演示数据）
 
 ### 登录页
 
@@ -32,114 +34,90 @@ NetConfigHub 是面向中小型网络运维团队的网络设备配置备份与�
 
 ## 快速开始
 
-构建并运行单二进制：
+使用 Go 1.25+、Node.js 22.13+ 和 npm 从源码启动本地实例。
 
 ```bash
-go build -o netconfighub ./cmd/api
-./netconfighub
+make build-web
+go build -buildvcs=false -o netconfighub ./cmd/api
+NCH_SERVER_HOST=127.0.0.1 ./netconfighub
 ```
 
-Web UI 已内嵌进二进制。存在 `configs/config.yaml` 时读取该文件，否则使用
-`./data` 下的开发默认配置启动。
+打开 [本地控制台](http://127.0.0.1:8080)。首次初始化的用户名默认为 `admin`，可用 `NCH_ADMIN_USERNAME` 和 `NCH_ADMIN_PASSWORD` 指定。开发环境未提供口令时，首次启动会生成随机口令，仅在启动日志打印一次。重启不会重置已有账号。
 
-打开：
-
-```text
-http://localhost:8080
-```
-
-默认管理员账号：
-
-```text
-username: admin
-password: admin
-```
-
-生产环境不要使用默认账号密码。
+默认使用 `configs/config.yaml` 和 `./data`。指定 `NCH_CONFIG_PATH` 时该文件必须存在。示例配置仅用于本地开发。请勿在有真实凭据的环境使用示例密钥。
 
 ## Linux 单文件部署
 
-从 GitHub Releases 下载 `v0.1.10` Linux 压缩包，或自行构建：
+**升级前请先备份数据和密钥。** 旧版启用 git-crypt 后仍可能留有明文历史。请先查看[升级指南](docs/architecture.zh-CN.md)，核对历史保留策略、加密和迁移设置。
+
+从 [GitHub Releases](https://github.com/jincaiw/Netconfighub/releases/tag/v0.1.11) 下载 Linux amd64 压缩包和校验文件，或在源码根目录构建。
 
 ```bash
-make release-bundle VERSION=v0.1.10
+make release-bundle VERSION=v0.1.11
+cd dist
 ```
-
-运行时只需要可执行文件，Web UI 和默认配置均已包含：
+在压缩包所在目录校验并解压。
 
 ```bash
-tar -xzf netconfighub-v0.1.10-linux-amd64.tar.gz
-cd netconfighub-v0.1.10-linux-amd64
-
-export NCH_ENV=production
-export NCH_DATA_DIR="$PWD/data"
-export NCH_ADMIN_PASSWORD='替换为强密码'
-export NCH_JWT_SECRET="$(openssl rand -hex 32)"
-export NCH_ENCRYPTION_KEY="$(openssl rand -hex 32)"
-export NCH_CORS_ALLOWED_ORIGINS='https://nch.example.com'
-./netconfighub
+sha256sum -c netconfighub-v0.1.11-linux-amd64.tar.gz.sha256
+tar -xzf netconfighub-v0.1.11-linux-amd64.tar.gz
+cd netconfighub-v0.1.11-linux-amd64
+./netconfighub -version
 ```
 
-生产模式会拒绝弱密钥、缺少初始管理员密码或 CORS 使用 `*` 的配置。
+生产首次安装时，下面的命令生成独立密钥。请在受保护的主机上保存 `nch.env` 和管理员初始口令。升级已有实例时，沿用原数据目录及原密钥，尤其是 `NCH_ENCRYPTION_KEY`。通过反向代理访问时将允许来源改成实际 HTTPS 地址。
+
+```bash
+umask 077
+test -e nch.env || cat > nch.env <<EOF
+NCH_ADMIN_USERNAME=admin
+NCH_ADMIN_PASSWORD=$(openssl rand -hex 18)
+NCH_JWT_SECRET=$(openssl rand -hex 32)
+NCH_ENCRYPTION_KEY=$(openssl rand -hex 32)
+NCH_CORS_ALLOWED_ORIGINS=http://127.0.0.1:8080
+NCH_SERVER_HOST=127.0.0.1
+EOF
+set -a
+. ./nch.env
+set +a
+NCH_ENV=production NCH_DATA_DIR="$PWD/data" ./netconfighub
+```
+
+生产环境要求管理员初始口令至少 12 字节，JWT 和设备加密密钥各至少 32 字节，并拒绝通配 CORS 来源与跳过 SSH 主机密钥校验。使用 SSH 采集前，设置 `NCH_SSH_KNOWN_HOSTS` 指向经独立核验的设备主机密钥文件。
 
 ## systemd 服务
 
-安装并启用：
+下列命令用于首次安装，使用解压目录附带的服务文件。升级时保留已有配置并替换可执行文件，然后执行 `sudo systemctl restart netconfighub`。
 
 ```bash
-sudo useradd --system --home /var/lib/netconfighub --shell /usr/sbin/nologin nch || true
-sudo install -d -o nch -g nch /opt/netconfighub /etc/netconfighub /var/lib/netconfighub
+id nch >/dev/null 2>&1 || sudo useradd --system --home /var/lib/netconfighub --shell /usr/sbin/nologin nch
+sudo install -d /opt/netconfighub /etc/netconfighub
+sudo install -d -o nch -g nch -m 0700 /var/lib/netconfighub
 sudo install -m 0755 netconfighub /opt/netconfighub/netconfighub
-
-sudo tee /etc/netconfighub/netconfighub.env >/dev/null <<'EOF'
-NCH_ADMIN_USERNAME=admin
-NCH_ADMIN_PASSWORD=替换为强密码
-NCH_JWT_SECRET=替换为至少32位随机字符串
-NCH_ENCRYPTION_KEY=替换为至少32位随机字符串
-NCH_CORS_ALLOWED_ORIGINS=https://nch.example.com
-EOF
-sudo chmod 0600 /etc/netconfighub/netconfighub.env
-
-sudo cp deploy/netconfighub.service /etc/systemd/system/netconfighub.service
+sudo install -m 0600 nch.env /etc/netconfighub/netconfighub.env
+sudo install -m 0644 netconfighub.service /etc/systemd/system/netconfighub.service
 sudo systemctl daemon-reload
 sudo systemctl enable --now netconfighub
 sudo systemctl status netconfighub
-journalctl -u netconfighub -f
 ```
 
 ## Docker
 
-先创建 `.env`：
+从源码根目录运行。首次创建 `.env` 后按部署地址修改允许来源。
 
 ```bash
-cat > .env <<'EOF'
-NCH_ADMIN_PASSWORD=替换为强密码
-NCH_JWT_SECRET=替换为至少32位随机字符串
-NCH_ENCRYPTION_KEY=替换为至少32位随机字符串
+umask 077
+test -e .env || cat > .env <<EOF
+NCH_ADMIN_PASSWORD=$(openssl rand -hex 18)
+NCH_JWT_SECRET=$(openssl rand -hex 32)
+NCH_ENCRYPTION_KEY=$(openssl rand -hex 32)
 NCH_CORS_ALLOWED_ORIGINS=http://localhost:8080
 EOF
-```
-
-运行 Docker Hub 镜像：
-
-```bash
-docker run -d --name netconfighub \
-  --restart unless-stopped \
-  -p 8080:8080 \
-  -v netconfighub_data:/app/data \
-  --env-file .env \
-  -e NCH_ENV=production \
-  qing1205/netconfighub:0.1.2
-```
-
-或者使用 Compose：
-
-```bash
-docker compose up -d
+docker compose up -d --build
 docker compose ps
 ```
 
-Docker Hub：<https://hub.docker.com/r/qing1205/netconfighub>
+默认使用持久卷中的 SQLite。SSH 主机密钥文件应挂载到 `/app/data/known_hosts`。若使用 Compose 的 MySQL 服务，在 `.env` 设置 `MYSQL_ROOT_PASSWORD`、`MYSQL_PASSWORD`、`NCH_DATABASE_DRIVER=mysql` 和 `NCH_MYSQL_DSN`，先启动 `docker compose --profile mysql up -d mysql`，等数据库就绪后启动应用。示例 DSN 为 `netconfighub:<密码>@tcp(mysql:3306)/netconfighub?charset=utf8mb4&loc=UTC`。
 
 ## SFTP 设备主动上传
 
@@ -208,61 +186,23 @@ SSH 主机密钥校验通过环境变量配置（非 YAML 字段）：默认必�
 `NCH_SSH_KNOWN_HOSTS=<known_hosts 文件路径>` 才能进行 SSH 采集；仅在本地
 开发环境可显式设置 `NCH_SSH_ALLOW_INSECURE=true` 跳过校验，生产环境禁止使用。
 
-自动化 e2e 测试使用 `configs/config.e2e.yaml`，运行数据写入 `/tmp`。
-
 ## 开发和测试
 
-后端测试：
+安装 Chromium 后运行单元测试、静态检查、前端构建和嵌入式控制台的端到端测试。
 
 ```bash
-go test ./...
-go vet ./...
+make web-deps
+(cd web && npx playwright install chromium)
+make verify
 ```
 
-前端构建：
+`bash test_all_api.sh` 和 `bash test_api_v2.sh` 运行同一套隔离测试并核对所有已注册路由的成功响应。测试使用随机初始口令、临时 SQLite 数据库和本地模拟设备。需要空闲的 `18080`、`18022` 端口，Vite 模式还使用 `13100`。
 
-```bash
-cd web
-npm ci
-npm run build
-```
-
-前端工具链要求 Node.js 20.19 或更新版本。
-
-Playwright e2e 测试：
-
-```bash
-cd web
-npm ci
-npx playwright test
-```
-
-综合 API 冒烟测试：
-
-```bash
-rm -f /tmp/netconfighub-e2e.db
-rm -rf /tmp/netconfighub-e2e-configs
-NCH_CONFIG_PATH=configs/config.e2e.yaml go run cmd/api/main.go
-bash test_api_v2.sh
-```
-
-`web/dist` 会被 `web/embed.go` 内嵌进 Go 二进制，因此会随仓库提交。
-
-构建带版本号的 Linux 发布包：
-
-```bash
-make release-bundle VERSION=v0.1.10
-```
+`web/dist` 由构建生成，Go 编译时内嵌。仅执行 `go test` 无需先构建界面。开发联调可用 `cd web && npm run dev`，默认代理到 `127.0.0.1:8080`。
 
 ## 发布
 
-当前发布标签：
-
-```text
-v0.1.10
-```
-
-发布内容和验证记录见 `RELEASE_NOTES.md`。
+[v0.1.11 发布记录](RELEASE_NOTES.md)
 
 ## 许可证
 

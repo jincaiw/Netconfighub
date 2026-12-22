@@ -5,12 +5,16 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/netconfighub/netconfighub/internal/model"
 	"github.com/netconfighub/netconfighub/internal/repository"
 )
+
+var ErrInvalidToken = errors.New("令牌参数无效")
 
 type apiTokenServiceImpl struct {
 	tokenRepo repository.APITokenRepository
@@ -21,6 +25,10 @@ func NewAPITokenService(tokenRepo repository.APITokenRepository) APITokenService
 }
 
 func (s *apiTokenServiceImpl) Create(ctx context.Context, adminID uint, name string, expiresAt interface{}) (*model.APIToken, string, error) {
+	name = strings.TrimSpace(name)
+	if name == "" || len([]rune(name)) > 128 {
+		return nil, "", fmt.Errorf("%w，名称长度应为 1 至 128 个字符", ErrInvalidToken)
+	}
 	rawBytes := make([]byte, 32)
 	if _, err := rand.Read(rawBytes); err != nil {
 		return nil, "", fmt.Errorf("生成 Token 失败: %w", err)
@@ -41,11 +49,22 @@ func (s *apiTokenServiceImpl) Create(ctx context.Context, adminID uint, name str
 			if v != "" {
 				parsed, err := time.Parse(time.RFC3339, v)
 				if err != nil {
-					return nil, "", fmt.Errorf("无效的过期时间格式: %w", err)
+					return nil, "", fmt.Errorf("%w，过期时间须包含日期、时间和时区", ErrInvalidToken)
 				}
 				expiresAtTime = &parsed
+			} else {
+				return nil, "", fmt.Errorf("%w，过期时间不能为空字符串", ErrInvalidToken)
 			}
+		default:
+			return nil, "", fmt.Errorf("%w，过期时间格式错误", ErrInvalidToken)
 		}
+	}
+	if expiresAtTime != nil {
+		if !expiresAtTime.After(time.Now()) {
+			return nil, "", fmt.Errorf("%w，过期时间必须晚于当前时间", ErrInvalidToken)
+		}
+		value := expiresAtTime.UTC()
+		expiresAtTime = &value
 	}
 
 	token := &model.APIToken{
@@ -68,7 +87,7 @@ func (s *apiTokenServiceImpl) GetByToken(ctx context.Context, token string) (*mo
 	if err != nil {
 		return nil, fmt.Errorf("无效的 API Token")
 	}
-	if apiToken.ExpiresAt != nil && apiToken.ExpiresAt.Before(time.Now()) {
+	if apiToken.ExpiredAt(time.Now()) {
 		return nil, fmt.Errorf("API Token 已过期")
 	}
 	return apiToken, nil

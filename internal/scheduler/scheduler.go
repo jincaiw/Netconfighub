@@ -32,11 +32,16 @@ type RetryConfig struct {
 // backupJob is a queued unit of work. taskID == 0 means "create a new task";
 // taskID > 0 means "retry this existing task in place" (no new row).
 type backupJob struct {
-	deviceID uint
-	taskID   uint
+	deviceID  uint
+	taskID    uint
+	automatic bool
 }
 
 type Scheduler struct {
+	queueMu        sync.Mutex
+	active         map[uint]struct{}
+	wake           chan struct{}
+	interval       func() time.Duration
 	cron           *cron.Cron
 	cfg            *config.SchedulerConfig
 	deviceRepo     repository.DeviceRepository
@@ -66,19 +71,20 @@ type Scheduler struct {
 // SchedulerDeps groups the scheduler's dependencies into a single parameter
 // object; the previously unused db dependency is removed.
 type SchedulerDeps struct {
-	Cfg            *config.SchedulerConfig
-	DeviceRepo     repository.DeviceRepository
-	BackupTaskRepo repository.BackupTaskRepository
-	BaselineRepo   repository.BaselineRepository
-	DeviationRepo  repository.DeviationRepository
-	Collector      *collector.UnifiedCollector
-	GitStore       *gitstore.Store
-	BaselineEngine baseline.Engine
-	AlertService   service.AlertService
-	Notifier       notifier.Notifier
-	EncryptionKey  string
-	HookService    service.HookService
-	AuditService   service.AuditService
+	DefaultInterval func() time.Duration
+	Cfg             *config.SchedulerConfig
+	DeviceRepo      repository.DeviceRepository
+	BackupTaskRepo  repository.BackupTaskRepository
+	BaselineRepo    repository.BaselineRepository
+	DeviationRepo   repository.DeviationRepository
+	Collector       *collector.UnifiedCollector
+	GitStore        *gitstore.Store
+	BaselineEngine  baseline.Engine
+	AlertService    service.AlertService
+	Notifier        notifier.Notifier
+	EncryptionKey   string
+	HookService     service.HookService
+	AuditService    service.AuditService
 	// Ingest is the shared configuration ingest pipeline. When nil the
 	// scheduler falls back to its legacy in-line write path (logged at startup)
 	// so the change can be rolled out in steps.
@@ -88,15 +94,15 @@ type SchedulerDeps struct {
 func NewScheduler(deps SchedulerDeps) *Scheduler {
 	cfg := deps.Cfg
 	maxRetries := cfg.MaxRetries
-	if maxRetries == 0 {
+	if maxRetries <= 0 {
 		maxRetries = 3
 	}
 	retryDelay, err := time.ParseDuration(cfg.RetryDelay)
-	if err != nil || retryDelay == 0 {
+	if err != nil || retryDelay <= 0 {
 		retryDelay = 30 * time.Second
 	}
 	taskTimeout, err := time.ParseDuration(cfg.TaskTimeout)
-	if err != nil || taskTimeout == 0 {
+	if err != nil || taskTimeout <= 0 {
 		taskTimeout = 5 * time.Minute
 	}
 	if deps.Ingest == nil {
@@ -105,7 +111,12 @@ func NewScheduler(deps SchedulerDeps) *Scheduler {
 		log.Println("警告: 未注入 ConfigIngestService，调度器使用内置入库路径")
 	}
 
+	if deps.DefaultInterval == nil {
+		deps.DefaultInterval = func() time.Duration { d, _ := config.BackupInterval(cfg.DefaultInterval); return d }
+	}
 	return &Scheduler{
+		wake:           make(chan struct{}, 1),
+		interval:       deps.DefaultInterval,
 		cron:           cron.New(cron.WithSeconds()),
 		cfg:            cfg,
 		deviceRepo:     deps.DeviceRepo,
@@ -121,7 +132,7 @@ func NewScheduler(deps SchedulerDeps) *Scheduler {
 		hookService:    deps.HookService,
 		ingest:         deps.Ingest,
 		workerPoolSize: cfg.WorkerPoolSize,
-		taskQueue:      make(chan backupJob, cfg.WorkerPoolSize*2),
+		taskQueue:      make(chan backupJob, max(0, cfg.WorkerPoolSize*2)),
 		stopCh:         make(chan struct{}),
 		encryptionKey:  deps.EncryptionKey,
 		maxRetries:     maxRetries,
@@ -131,12 +142,14 @@ func NewScheduler(deps SchedulerDeps) *Scheduler {
 }
 
 func (s *Scheduler) Start() error {
+	if s.workerPoolSize < 1 || s.interval() < time.Second {
+		return fmt.Errorf("无效的调度间隔或工作线程数")
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	s.cancel = cancel
 
 	if s.backupTaskRepo != nil {
-		// 启动时先把上次运行遗留的 pending/running/retrying 归并为 failed，
-		// 避免其作为“进行中”误导显示，或被重试循环再次处理。
+		// 只终结无法恢复的拉取任务，保留重试截止时间及 SFTP 归档队列。
 		if n, err := s.backupTaskRepo.FinalizeStaleTasks(context.Background()); err != nil {
 			log.Printf("归并遗留未完成任务失败: %v", err)
 		} else if n > 0 {
@@ -162,17 +175,8 @@ func (s *Scheduler) Start() error {
 		go s.worker(ctx, i)
 	}
 
-	go s.processRetryingTasks(ctx)
-
-	interval := s.cfg.DefaultInterval
-	_, err := s.cron.AddFunc(fmt.Sprintf("@every %s", interval), func() {
-		s.scheduleAllDevices(ctx)
-	})
-	if err != nil {
-		cancel()
-		return fmt.Errorf("添加定时任务失败: %w", err)
-	}
-
+	s.wg.Add(1)
+	go s.scheduleLoop(ctx)
 	s.cron.Start()
 	return nil
 }
@@ -188,32 +192,58 @@ func (s *Scheduler) Stop() {
 		}
 		close(s.stopCh)
 	})
-	s.cron.Stop()
+	<-s.cron.Stop().Done()
 	s.wg.Wait()
 }
 
-func (s *Scheduler) SubmitDevice(deviceID uint) error {
+// Wake coalesces changes to devices, policy and task deadlines.
+func (s *Scheduler) Wake() {
+	select {
+	case s.wake <- struct{}{}:
+	default:
+	}
+}
+
+func (s *Scheduler) enqueue(job backupJob) error {
+	s.queueMu.Lock()
+	defer s.queueMu.Unlock()
 	select {
 	case <-s.stopCh:
 		return fmt.Errorf("调度器已停止")
 	default:
 	}
-
-	// A device that pushes its own configuration over SFTP must never be
-	// pulled by the platform, even when a manual backup is requested.
-	if s.deviceRepo != nil {
-		if device, err := s.deviceRepo.FindByID(context.Background(), deviceID); err == nil && device != nil && !device.IsPullable() {
-			return apperr.Wrapf(apperr.ErrDeviceNotPullable, "设备 %s 使用 SFTP 上传模式，不支持平台主动拉取", device.Name)
-		}
+	if s.active == nil {
+		s.active = make(map[uint]struct{})
+	}
+	if _, busy := s.active[job.deviceID]; busy {
+		return fmt.Errorf("该设备已有排队或执行中的备份任务")
 	}
 	select {
-	case <-s.stopCh:
-		return fmt.Errorf("调度器已停止")
-	case s.taskQueue <- backupJob{deviceID: deviceID}:
+	case s.taskQueue <- job:
+		s.active[job.deviceID] = struct{}{}
 		return nil
 	default:
 		return fmt.Errorf("备份队列已满，请稍后重试")
 	}
+}
+
+func (s *Scheduler) SubmitDevice(deviceID uint) error {
+	if s.deviceRepo != nil {
+		device, err := s.deviceRepo.FindByID(context.Background(), deviceID)
+		if err != nil || device == nil {
+			return apperr.Wrap(apperr.ErrDeviceNotFound, "设备不存在")
+		}
+		if !device.IsPullable() {
+			return apperr.Wrapf(apperr.ErrDeviceNotPullable, "设备 %s 使用 SFTP 上传模式，不支持平台主动拉取", device.Name)
+		}
+		if !device.Enabled {
+			return fmt.Errorf("设备已禁用")
+		}
+		if device.LastBackupStatus == string(model.BackupStatusRetrying) {
+			return fmt.Errorf("设备正在等待自动重试")
+		}
+	}
+	return s.enqueue(backupJob{deviceID: deviceID})
 }
 
 func (s *Scheduler) SubmitGroup(groupID uint) error {
@@ -222,27 +252,26 @@ func (s *Scheduler) SubmitGroup(groupID uint) error {
 	}
 	devices, err := s.deviceRepo.FindByGroupID(context.Background(), groupID)
 	if err != nil {
-		return fmt.Errorf("查询分组设备失败: %w", err)
+		return fmt.Errorf("查询分组设备失败")
 	}
 	if len(devices) == 0 {
-		return fmt.Errorf("分组下没有设备")
+		return apperr.Wrap(apperr.ErrGroupNoDevices, "分组下没有设备")
 	}
-	for _, device := range devices {
-		if !device.Enabled || !device.IsPullable() {
+	submitted, eligible := 0, 0
+	for _, d := range devices {
+		if !d.Enabled || !d.IsPullable() {
 			continue
 		}
-		select {
-		case <-s.stopCh:
-			return fmt.Errorf("调度器已停止")
-		default:
+		eligible++
+		if d.LastBackupStatus != string(model.BackupStatusRetrying) && s.enqueue(backupJob{deviceID: d.ID}) == nil {
+			submitted++
 		}
-		select {
-		case <-s.stopCh:
-			return fmt.Errorf("调度器已停止")
-		case s.taskQueue <- backupJob{deviceID: device.ID}:
-		default:
-			log.Printf("队列已满，跳过设备 %d", device.ID)
-		}
+	}
+	if eligible == 0 {
+		return fmt.Errorf("分组内没有启用的拉取设备")
+	}
+	if submitted != eligible {
+		return fmt.Errorf("已提交 %d/%d 台设备，其余设备已有任务或队列已满", submitted, eligible)
 	}
 	return nil
 }
@@ -262,13 +291,17 @@ func (s *Scheduler) worker(ctx context.Context, id int) {
 			if job.taskID > 0 {
 				s.retryExistingTask(ctx, job)
 			} else {
-				s.executeBackup(ctx, job.deviceID)
+				s.executeBackup(ctx, job.deviceID, job.automatic)
 			}
+			s.queueMu.Lock()
+			delete(s.active, job.deviceID)
+			s.queueMu.Unlock()
+			s.Wake()
 		}
 	}
 }
 
-func (s *Scheduler) executeBackup(ctx context.Context, deviceID uint) {
+func (s *Scheduler) executeBackup(ctx context.Context, deviceID uint, automatic bool) {
 	if s.deviceRepo == nil {
 		log.Printf("deviceRepo 未初始化，跳过设备 %d", deviceID)
 		return
@@ -280,11 +313,15 @@ func (s *Scheduler) executeBackup(ctx context.Context, deviceID uint) {
 		return
 	}
 
+	if !device.IsPullable() || device.LastBackupStatus == string(model.BackupStatusRetrying) || (automatic && time.Now().Before(s.nextDue(*device))) {
+		return
+	}
 	if !device.Enabled {
 		now := time.Now()
 		task := &model.BackupTask{
 			DeviceID:   deviceID,
 			Status:     model.BackupStatusSkipped,
+			CreatedAt:  now,
 			StartedAt:  &now,
 			MaxRetries: s.maxRetries,
 		}
@@ -300,12 +337,11 @@ func (s *Scheduler) executeBackup(ctx context.Context, deviceID uint) {
 		return
 	}
 
-	s.decryptDeviceCredentials(device)
-
 	now := time.Now()
 	task := &model.BackupTask{
 		DeviceID:   deviceID,
 		Status:     model.BackupStatusRunning,
+		CreatedAt:  now,
 		StartedAt:  &now,
 		MaxRetries: s.maxRetries,
 	}
@@ -327,32 +363,37 @@ func (s *Scheduler) runTask(ctx context.Context, task *model.BackupTask, device 
 		return
 	}
 
+	// Never present an encrypted credential to a device as a login attempt.
+	if err := s.decryptDeviceCredentials(device); err != nil {
+		s.handleBackupFailure(ctx, task, device, err)
+		return
+	}
 	backupCtx, cancel := context.WithTimeout(ctx, s.taskTimeout)
 	defer cancel()
 
-	type collectResult struct {
-		content string
-		err     error
-	}
-	resultCh := make(chan collectResult, 1)
-	go func() {
-		content, err := s.collector.Collect(device)
-		resultCh <- collectResult{content: content, err: err}
-	}()
-
-	select {
-	case <-backupCtx.Done():
-		if backupCtx.Err() == context.DeadlineExceeded {
-			s.handleBackupFailure(ctx, task, device, fmt.Errorf("采集超时，已超过 %v", s.taskTimeout))
-			s.handleTimeout(ctx, task, device)
-		} else {
-			s.handleBackupFailure(ctx, task, device, fmt.Errorf("采集被取消"))
+	content, err := s.collector.CollectContext(backupCtx, device)
+	// Finalize even if the shutdown context has already been cancelled.
+	finishCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer stop()
+	switch backupCtx.Err() {
+	case context.DeadlineExceeded:
+		s.handleTimeout(finishCtx, task, device)
+	case context.Canceled:
+		now := time.Now()
+		task.Status = model.BackupStatusCancelled
+		task.FinishedAt = &now
+		task.FailureReason = "采集已取消"
+		if err := s.backupTaskRepo.Update(finishCtx, task); err != nil {
+			log.Printf("取消备份任务失败: %v", err)
 		}
-	case result := <-resultCh:
-		if result.err != nil {
-			s.handleBackupFailure(ctx, task, device, result.err)
+		if device.LastBackupStatus == string(model.BackupStatusRetrying) {
+			_ = s.deviceRepo.UpdateBackupState(finishCtx, device.ID, repository.BackupStateUpdate{Status: string(task.Status), At: &now, FailureReason: task.FailureReason})
+		}
+	default:
+		if err != nil {
+			s.handleBackupFailure(finishCtx, task, device, err)
 		} else {
-			s.handleBackupSuccess(ctx, task, device, result.content)
+			s.handleBackupSuccess(finishCtx, task, device, content)
 		}
 	}
 }
@@ -390,25 +431,22 @@ func (s *Scheduler) retryExistingTask(ctx context.Context, job backupJob) {
 		_ = s.backupTaskRepo.Update(ctx, task)
 		return
 	}
-	if !device.Enabled {
+	if !device.Enabled || !device.IsPullable() {
 		now := time.Now()
 		task.Status = model.BackupStatusSkipped
+		task.FinishedAt = &now
 		task.ErrorType = "device_disabled"
 		task.FailureReason = "设备已禁用"
-		task.FinishedAt = &now
+		if !device.IsPullable() {
+			task.ErrorType = "device_not_pullable"
+			task.FailureReason = "设备已改为 SFTP 上传模式"
+		}
 		_ = s.backupTaskRepo.Update(ctx, task)
+		if device.LastBackupStatus == string(model.BackupStatusRetrying) {
+			_ = s.deviceRepo.UpdateBackupState(ctx, device.ID, repository.BackupStateUpdate{Status: string(task.Status), At: &now, FailureReason: task.FailureReason})
+		}
 		return
 	}
-	if !device.IsPullable() {
-		now := time.Now()
-		task.Status = model.BackupStatusFailed
-		task.ErrorType = "device_not_pullable"
-		task.FailureReason = "设备使用 SFTP 上传模式，不支持平台拉取"
-		task.FinishedAt = &now
-		_ = s.backupTaskRepo.Update(ctx, task)
-		return
-	}
-	s.decryptDeviceCredentials(device)
 	s.runTask(ctx, task, device)
 }
 
@@ -441,7 +479,8 @@ func (s *Scheduler) handleBackupSuccessLegacy(ctx context.Context, task *model.B
 	now := time.Now()
 
 	if s.gitStore != nil {
-		if _, err := s.gitStore.WriteConfig(string(device.Vendor), device.Name, configContent); err != nil {
+		vendor, name := device.ConfigLocation()
+		if _, err := s.gitStore.WriteConfig(vendor, name, configContent); err != nil {
 			log.Printf("写入 Git 存储失败 [device=%s]: %v", device.Name, err)
 			s.handleBackupFailure(ctx, task, device, fmt.Errorf("写入 Git 存储失败: %w", err))
 			return
@@ -551,14 +590,19 @@ func (s *Scheduler) handleBackupFailure(ctx context.Context, task *model.BackupT
 	task.ErrorType = errorType
 	task.FailureReason = backupErr.Error()
 
-	if task.RetryCount < task.MaxRetries {
+	task.FinishedAt = &now
+	task.RetryAt = nil
+	requiresConfig := errors.Is(backupErr, apperr.ErrSSHHostKey) || errors.Is(backupErr, apperr.ErrCredentialDecrypt)
+	if task.RetryCount < task.MaxRetries && !requiresConfig {
 		task.Status = model.BackupStatusRetrying
+		retryAt := now.Add(s.retryDelay).UTC()
+		task.RetryAt = &retryAt
+		task.FinishedAt = nil
+	} else if errors.Is(backupErr, apperr.ErrCommandTimeout) || errors.Is(backupErr, apperr.ErrConnectTimeout) || errors.Is(backupErr, apperr.ErrPromptTimeout) {
+		task.Status = model.BackupStatusTimeout
 	} else {
 		task.Status = model.BackupStatusFailed
 	}
-
-	finishedAt := time.Now()
-	task.FinishedAt = &finishedAt
 	if err := s.backupTaskRepo.Update(ctx, task); err != nil {
 		log.Printf("更新备份任务失败 [taskID=%d]: %v", task.ID, err)
 	}
@@ -574,7 +618,7 @@ func (s *Scheduler) handleBackupFailure(ctx context.Context, task *model.BackupT
 		log.Printf("更新设备状态失败 [deviceID=%d]: %v", device.ID, err)
 	}
 
-	if task.Status == model.BackupStatusFailed {
+	if task.Status == model.BackupStatusFailed || task.Status == model.BackupStatusTimeout {
 		if s.alertService != nil {
 			alert := &model.Alert{
 				Type:       "backup_failed",
@@ -583,6 +627,11 @@ func (s *Scheduler) handleBackupFailure(ctx context.Context, task *model.BackupT
 				Title:      fmt.Sprintf("设备 %s 备份失败", device.Name),
 				Message:    fmt.Sprintf("错误类型: %s, 原因: %s", errorType, backupErr.Error()),
 				Severity:   "error",
+			}
+			if task.Status == model.BackupStatusTimeout {
+				alert.Type = "backup_timeout"
+				alert.Title = fmt.Sprintf("设备 %s 备份超时", device.Name)
+				alert.Severity = "warning"
 			}
 			if err := s.alertService.Create(ctx, alert); err != nil {
 				log.Printf("创建告警失败 [deviceID=%d]: %v", device.ID, err)
@@ -616,35 +665,7 @@ func (s *Scheduler) handleBackupFailure(ctx context.Context, task *model.BackupT
 }
 
 func (s *Scheduler) handleTimeout(ctx context.Context, task *model.BackupTask, device *model.Device) {
-	task.Status = model.BackupStatusTimeout
-	task.ErrorType = "command_timeout"
-	if err := s.backupTaskRepo.Update(ctx, task); err != nil {
-		log.Printf("更新超时任务失败 [taskID=%d]: %v", task.ID, err)
-	}
-
-	now := time.Now()
-	if err := s.deviceRepo.UpdateBackupState(ctx, device.ID, repository.BackupStateUpdate{
-		Status:        string(model.BackupStatusTimeout),
-		At:            &now,
-		FailureReason: fmt.Sprintf("采集超时，已超过 %v", s.taskTimeout),
-		RetryCount:    task.RetryCount,
-	}); err != nil {
-		log.Printf("更新设备状态失败 [deviceID=%d]: %v", device.ID, err)
-	}
-
-	if s.alertService != nil {
-		alert := &model.Alert{
-			Type:       "backup_timeout",
-			DeviceID:   &device.ID,
-			DeviceName: device.Name,
-			Title:      fmt.Sprintf("设备 %s 备份超时", device.Name),
-			Message:    fmt.Sprintf("采集超时，已超过 %v", s.taskTimeout),
-			Severity:   "warning",
-		}
-		if err := s.alertService.Create(ctx, alert); err != nil {
-			log.Printf("创建超时告警失败 [deviceID=%d]: %v", device.ID, err)
-		}
-	}
+	s.handleBackupFailure(ctx, task, device, apperr.Wrapf(apperr.ErrCommandTimeout, "采集超时，已超过 %v", s.taskTimeout))
 }
 
 // classifyError maps an error to the stable error_type string persisted in the
@@ -653,12 +674,20 @@ func (s *Scheduler) handleTimeout(ctx context.Context, task *model.BackupTask, d
 // mapping (and existing behaviour) is preserved byte-for-byte.
 func classifyError(err error) string {
 	switch {
+	case errors.Is(err, apperr.ErrCredentialDecrypt):
+		return "credential_decrypt"
+	case errors.Is(err, apperr.ErrSSHHostKey):
+		return "ssh_host_key"
+	case errors.Is(err, apperr.ErrConnectFailed):
+		return "connect_failed"
 	case errors.Is(err, apperr.ErrConnectTimeout):
 		return "connect_timeout"
 	case errors.Is(err, apperr.ErrAuthFailed):
 		return "auth_failed"
 	case errors.Is(err, apperr.ErrPromptTimeout):
 		return "prompt_timeout"
+	case errors.Is(err, apperr.ErrCommandRejected):
+		return "command_rejected"
 	case errors.Is(err, apperr.ErrCommandTimeout):
 		return "command_timeout"
 	case errors.Is(err, apperr.ErrModelNotFound):
@@ -690,37 +719,93 @@ func classifyError(err error) string {
 	}
 }
 
-func (s *Scheduler) processRetryingTasks(ctx context.Context) {
-	for {
+// A single timer follows the nearest device or retry deadline. Re-evaluate
+// after edits/completions, and at least once per minute for clock adjustments.
+func (s *Scheduler) scheduleLoop(ctx context.Context) {
+	defer s.wg.Done()
+	for ctx.Err() == nil {
+		now := time.Now()
+		next := s.scheduleNext(ctx, now)
+		timer := time.NewTimer(max(50*time.Millisecond, time.Until(next)))
 		select {
-		case <-s.stopCh:
-			return
 		case <-ctx.Done():
+			timer.Stop()
 			return
-		case <-time.After(s.retryDelay):
-			if s.backupTaskRepo == nil {
-				continue
+		case <-s.wake:
+			timer.Stop()
+			// Batch worker completions and bulk imports.
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(50 * time.Millisecond):
 			}
-			// Only retrying tasks that still have retries left, bounded, so the
-			// loop never loads unbounded history into memory.
-			tasks, err := s.backupTaskRepo.FindRetryableTasks(ctx, 500)
-			if err != nil {
-				log.Printf("查询重试任务失败: %v", err)
-				continue
-			}
-			for _, task := range tasks {
-				select {
-				case <-s.stopCh:
-					return
-				case <-ctx.Done():
-					return
-				case s.taskQueue <- backupJob{deviceID: task.DeviceID, taskID: task.ID}:
-				default:
-					// 队列已满，下一轮再试
-				}
-			}
+		case <-timer.C:
 		}
 	}
+}
+
+func (s *Scheduler) nextDue(d model.Device) time.Time {
+	delay, err := config.BackupInterval(d.BackupInterval)
+	if err != nil {
+		delay = s.interval()
+	}
+	start := d.CreatedAt
+	if d.LastBackupAt != nil {
+		start = *d.LastBackupAt
+	}
+	return start.Add(delay)
+}
+
+func (s *Scheduler) scheduleNext(ctx context.Context, now time.Time) time.Time {
+	next := now.Add(time.Minute)
+	submit := func(due time.Time, job backupJob) {
+		if !due.After(now) {
+			if err := s.enqueue(job); err == nil {
+				return
+			}
+			due = now.Add(time.Second)
+		}
+		if due.Before(next) {
+			next = due
+		}
+	}
+	if s.backupTaskRepo != nil {
+		tasks, err := s.backupTaskRepo.FindRetryableTasks(ctx, 500)
+		if err != nil {
+			log.Printf("查询重试任务失败: %v", err)
+		}
+		for _, task := range tasks {
+			due := now
+			if task.RetryAt != nil {
+				due = *task.RetryAt
+			} else if task.FinishedAt != nil {
+				due = task.FinishedAt.Add(s.retryDelay)
+			}
+			submit(due, backupJob{deviceID: task.DeviceID, taskID: task.ID})
+		}
+	}
+	if s.deviceRepo == nil {
+		return next
+	}
+	const batch = 500
+	var after uint
+	for ctx.Err() == nil {
+		devices, err := s.deviceRepo.ListSchedules(ctx, after, batch)
+		if err != nil {
+			log.Printf("查询设备调度计划失败: %v", err)
+			break
+		}
+		for _, d := range devices {
+			if d.LastBackupStatus != string(model.BackupStatusRetrying) {
+				submit(s.nextDue(d), backupJob{deviceID: d.ID, automatic: true})
+			}
+			after = d.ID
+		}
+		if len(devices) < batch {
+			break
+		}
+	}
+	return next
 }
 
 func (s *Scheduler) findBaselineForDevice(ctx context.Context, device *model.Device) *model.Baseline {
@@ -737,44 +822,6 @@ func (s *Scheduler) findBaselineForDevice(ctx context.Context, device *model.Dev
 	return nil
 }
 
-func (s *Scheduler) scheduleAllDevices(ctx context.Context) {
-	if s.deviceRepo == nil {
-		return
-	}
-	devices, _, err := s.deviceRepo.List(ctx, nil, nil, nil, nil, 0, 10000)
-	if err != nil {
-		log.Printf("查询所有设备失败: %v", err)
-		return
-	}
-	now := time.Now()
-	for _, device := range devices {
-		if !device.Enabled || !device.IsPullable() {
-			continue
-		}
-		interval := s.cfg.DefaultInterval
-		if device.BackupInterval != "" {
-			interval = device.BackupInterval
-		}
-		if device.LastBackupAt != nil {
-			dur, err := time.ParseDuration(interval)
-			if err != nil {
-				dur, _ = time.ParseDuration(s.cfg.DefaultInterval)
-			}
-			if now.Sub(*device.LastBackupAt) < dur {
-				continue
-			}
-		}
-		select {
-		case <-s.stopCh:
-			return
-		case <-ctx.Done():
-			return
-		case s.taskQueue <- backupJob{deviceID: device.ID}:
-		default:
-		}
-	}
-}
-
 func (s *Scheduler) AddCronJob(spec string, cmd func()) error {
 	_, err := s.cron.AddFunc(spec, cmd)
 	if err != nil {
@@ -783,29 +830,16 @@ func (s *Scheduler) AddCronJob(spec string, cmd func()) error {
 	return nil
 }
 
-func (s *Scheduler) decryptDeviceCredentials(device *model.Device) {
-	if device.Password != "" {
-		decrypted, err := crypto.Decrypt(device.Password, s.encryptionKey)
-		if err != nil {
-			log.Printf("解密设备密码失败 [deviceID=%d]: %v", device.ID, err)
-		} else {
-			device.Password = decrypted
+func (s *Scheduler) decryptDeviceCredentials(device *model.Device) error {
+	for _, field := range []*string{&device.Password, &device.SSHKey, &device.EnablePassword} {
+		if *field == "" {
+			continue
 		}
-	}
-	if device.SSHKey != "" {
-		decrypted, err := crypto.Decrypt(device.SSHKey, s.encryptionKey)
+		decoded, err := crypto.Decrypt(*field, s.encryptionKey)
 		if err != nil {
-			log.Printf("解密设备SSH密钥失败 [deviceID=%d]: %v", device.ID, err)
-		} else {
-			device.SSHKey = decrypted
+			return apperr.WrapCause(apperr.ErrCredentialDecrypt, err, "设备凭据解密失败，请核对 NCH_ENCRYPTION_KEY 或重新保存凭据")
 		}
+		*field = decoded
 	}
-	if device.EnablePassword != "" {
-		decrypted, err := crypto.Decrypt(device.EnablePassword, s.encryptionKey)
-		if err != nil {
-			log.Printf("解密设备Enable密码失败 [deviceID=%d]: %v", device.ID, err)
-		} else {
-			device.EnablePassword = decrypted
-		}
-	}
+	return nil
 }

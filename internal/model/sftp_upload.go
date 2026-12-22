@@ -34,11 +34,12 @@ type SFTPUpload struct {
 	ReceivedHash   string     `gorm:"size:64" json:"received_hash"`
 	ArchivedAt     *time.Time `json:"archived_at"`
 	ConfigHash     string     `gorm:"size:64" json:"config_hash"`
-	StoredPath     string     `gorm:"size:512" json:"stored_path"`
+	StoredPath     string     `gorm:"size:512" json:"-"`
 	ClientFilename string     `gorm:"size:255" json:"client_filename"`
 	RemoteAddr     string     `gorm:"size:64" json:"remote_addr"`
 	ErrorType      string     `gorm:"size:64" json:"error_type"`
 	FailureReason  string     `gorm:"size:512" json:"failure_reason"`
+	RetryAt        *time.Time `gorm:"index" json:"retry_at,omitempty"`
 	RetryCount     int        `gorm:"default:0" json:"retry_count"`
 	CreatedAt      time.Time  `gorm:"index:idx_sftp_uploads_device_created,priority:2" json:"created_at"`
 	UpdatedAt      time.Time  `json:"updated_at"`
@@ -55,5 +56,5 @@ func (u *SFTPUpload) IsArchived() bool {
 
 // CanRetry reports whether the upload may be re-queued for archiving.
 func (u *SFTPUpload) CanRetry() bool {
-	return u.Stage == SFTPUploadStageFailed || u.Stage == SFTPUploadStageReceived
+	return u.Stage == SFTPUploadStageFailed
 }

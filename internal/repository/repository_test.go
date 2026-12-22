@@ -171,16 +171,22 @@ func TestDeviceSFTPAccountRepositoryLifecycle(t *testing.T) {
 	}
 
 	now := time.Now()
-	byDevice.LastUsedAt = &now
-	byDevice.Status = model.SFTPAccountStatusDisabled
-	if err := repo.Update(ctx, byDevice); err != nil {
+	for _, at := range []time.Time{now, now.Add(-time.Nanosecond)} {
+		if err := repo.MarkUsed(ctx, byDevice.ID, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := repo.ResetPassword(ctx, byDevice.ID, "rotated"); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.SetStatus(ctx, byDevice.ID, model.SFTPAccountStatusDisabled); err != nil {
 		t.Fatalf("更新账号失败: %v", err)
 	}
 	reloaded, err := repo.FindByDeviceID(ctx, 7)
 	if err != nil {
 		t.Fatalf("重新查询失败: %v", err)
 	}
-	if reloaded.Status != model.SFTPAccountStatusDisabled || reloaded.LastUsedAt == nil {
+	if reloaded.Status != model.SFTPAccountStatusDisabled || reloaded.LastUsedAt == nil || !reloaded.LastUsedAt.Equal(now) || reloaded.PasswordHash != "rotated" {
 		t.Errorf("更新未生效: %+v", reloaded)
 	}
 
@@ -195,7 +201,9 @@ func TestDeviceSFTPAccountRepositoryLifecycle(t *testing.T) {
 	if err := repo.Revoke(ctx, 7); err != nil {
 		t.Fatalf("撤销账号失败: %v", err)
 	}
-	// Revoke soft-deletes, so scoped lookups must stop finding it.
+	if err := repo.ResetPassword(ctx, byDevice.ID, "stale"); err == nil {
+		t.Fatal("reset succeeded after revocation")
+	}
 	if _, err := repo.FindByDeviceID(ctx, 7); err == nil {
 		t.Error("撤销后按设备查询应返回错误")
 	}

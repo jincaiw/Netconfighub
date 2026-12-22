@@ -3,19 +3,22 @@ package service
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/netconfighub/netconfighub/internal/model"
 	"github.com/netconfighub/netconfighub/internal/repository"
 )
 
 type baselineServiceImpl struct {
+	groupRepo     repository.GroupRepository
 	baselineRepo  repository.BaselineRepository
 	deviceRepo    repository.DeviceRepository
 	deviationRepo repository.DeviationRepository
 }
 
-func NewBaselineService(baselineRepo repository.BaselineRepository, deviceRepo repository.DeviceRepository, deviationRepo repository.DeviationRepository) BaselineService {
+func NewBaselineService(baselineRepo repository.BaselineRepository, deviceRepo repository.DeviceRepository, deviationRepo repository.DeviationRepository, groupRepo repository.GroupRepository) BaselineService {
 	return &baselineServiceImpl{
+		groupRepo:     groupRepo,
 		baselineRepo:  baselineRepo,
 		deviceRepo:    deviceRepo,
 		deviationRepo: deviationRepo,
@@ -26,7 +29,7 @@ func (s *baselineServiceImpl) Create(ctx context.Context, baseline *model.Baseli
 	if baseline.Scope != model.BaselineScopeDevice && baseline.Scope != model.BaselineScopeGroup {
 		return nil, fmt.Errorf("无效的基线作用域")
 	}
-	if baseline.Content == "" {
+	if strings.TrimSpace(baseline.Content) == "" {
 		return nil, fmt.Errorf("基线内容不能为空")
 	}
 	if baseline.Scope == model.BaselineScopeDevice && baseline.DeviceID == nil {
@@ -35,22 +38,37 @@ func (s *baselineServiceImpl) Create(ctx context.Context, baseline *model.Baseli
 	if baseline.Scope == model.BaselineScopeGroup && baseline.GroupID == nil {
 		return nil, fmt.Errorf("分组级基线必须指定 group_id")
 	}
+	if baseline.GroupID != nil && baseline.DeviceID != nil {
+		return nil, fmt.Errorf("请仅选择一个目标设备或分组")
+	}
 	if baseline.Scope == model.BaselineScopeDevice && baseline.DeviceID != nil {
+		if _, err := s.deviceRepo.FindByID(ctx, *baseline.DeviceID); err != nil {
+			return nil, fmt.Errorf("目标设备不存在")
+		}
 		existing, err := s.baselineRepo.FindByDeviceID(ctx, *baseline.DeviceID)
-		if err == nil && len(existing) > 0 {
+		if err != nil {
+			return nil, fmt.Errorf("查询已有基线失败")
+		}
+		if len(existing) > 0 {
 			return nil, fmt.Errorf("该设备已存在基线，请先删除旧基线或更新")
 		}
 	}
 	if baseline.Scope == model.BaselineScopeGroup && baseline.GroupID != nil {
+		if _, err := s.groupRepo.FindByID(ctx, *baseline.GroupID); err != nil {
+			return nil, fmt.Errorf("目标分组不存在")
+		}
 		existing, err := s.baselineRepo.FindByGroupID(ctx, *baseline.GroupID)
-		if err == nil && len(existing) > 0 {
+		if err != nil {
+			return nil, fmt.Errorf("查询已有基线失败")
+		}
+		if len(existing) > 0 {
 			return nil, fmt.Errorf("该分组已存在基线，请先删除旧基线或更新")
 		}
 	}
 	if err := s.baselineRepo.Create(ctx, baseline); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("保存基线失败")
 	}
-	return s.baselineRepo.FindByID(ctx, baseline.ID)
+	return s.GetByID(ctx, baseline.ID)
 }
 
 func (s *baselineServiceImpl) GetByID(ctx context.Context, id uint) (*model.Baseline, error) {
@@ -70,13 +88,19 @@ func (s *baselineServiceImpl) Update(ctx context.Context, id uint, baseline *mod
 	if err != nil {
 		return nil, fmt.Errorf("基线不存在")
 	}
-	if baseline.Content != "" {
-		existing.Content = baseline.Content
+	if baseline.Scope != "" && baseline.Scope != existing.Scope ||
+		baseline.DeviceID != nil && (existing.DeviceID == nil || *baseline.DeviceID != *existing.DeviceID) ||
+		baseline.GroupID != nil && (existing.GroupID == nil || *baseline.GroupID != *existing.GroupID) {
+		return nil, fmt.Errorf("已有基线不支持修改作用域或目标")
 	}
+	if strings.TrimSpace(baseline.Content) == "" {
+		return nil, fmt.Errorf("基线内容不能为空")
+	}
+	existing.Content = baseline.Content
 	if err := s.baselineRepo.Update(ctx, existing); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("更新基线失败")
 	}
-	return s.baselineRepo.FindByID(ctx, id)
+	return s.GetByID(ctx, id)
 }
 
 func (s *baselineServiceImpl) Delete(ctx context.Context, id uint) error {

@@ -65,7 +65,7 @@ func (r *alertRepoImpl) List(ctx context.Context, alertType *string, severity *s
 	if deviceID != nil {
 		findQuery = findQuery.Where("device_id = ?", *deviceID)
 	}
-	if err := findQuery.Offset(offset).Limit(limit).Order("created_at DESC").Find(&alerts).Error; err != nil {
+	if err := findQuery.Offset(offset).Limit(limit).Order(newestFirst(r.db, "created_at")).Find(&alerts).Error; err != nil {
 		return nil, 0, err
 	}
 

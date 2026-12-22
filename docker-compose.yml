@@ -1,19 +1,22 @@
 services:
   netconfighub:
-    image: qing1205/netconfighub:0.1.2
+    image: netconfighub:0.1.11
     build:
       context: .
       args:
-        VERSION: v0.1.2
+        VERSION: v0.1.11
     ports:
       - "8080:8080"
       # SFTP 接收端口：仅当 NCH_SFTP_ENABLED=true 时监听
-      - "2022:2022"
+      - "${NCH_SFTP_PORT:-2022}:${NCH_SFTP_PORT:-2022}"
     volumes:
       - netconfighub_data:/app/data
     environment:
       NCH_ENV: production
       NCH_DATA_DIR: /app/data
+      NCH_DATABASE_DRIVER: ${NCH_DATABASE_DRIVER:-sqlite}
+      NCH_MYSQL_DSN: ${NCH_MYSQL_DSN:-}
+      NCH_SSH_KNOWN_HOSTS: /app/data/known_hosts
       NCH_ADMIN_USERNAME: ${NCH_ADMIN_USERNAME:-admin}
       NCH_ADMIN_PASSWORD: ${NCH_ADMIN_PASSWORD:?set NCH_ADMIN_PASSWORD}
       NCH_JWT_SECRET: ${NCH_JWT_SECRET:?set NCH_JWT_SECRET}

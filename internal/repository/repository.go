@@ -8,6 +8,8 @@ import (
 )
 
 type AdminRepository interface {
+	SessionValid(ctx context.Context, id uint, username string, version uint64, sessionID string) bool
+	RevokeSession(ctx context.Context, id string, until int64) error
 	Create(ctx context.Context, admin *model.Admin) error
 	FindByID(ctx context.Context, id uint) (*model.Admin, error)
 	FindByUsername(ctx context.Context, username string) (*model.Admin, error)
@@ -17,6 +19,7 @@ type AdminRepository interface {
 }
 
 type DeviceRepository interface {
+	ListSchedules(ctx context.Context, after uint, limit int) ([]model.Device, error)
 	Create(ctx context.Context, device *model.Device) error
 	FindByID(ctx context.Context, id uint) (*model.Device, error)
 	FindByName(ctx context.Context, name string) (*model.Device, error)
@@ -58,6 +61,7 @@ type BackupTaskRepository interface {
 	FindRetryableTasks(ctx context.Context, limit int) ([]model.BackupTask, error)
 	ClaimRetryingTask(ctx context.Context, id uint) (bool, error)
 	ListSince(ctx context.Context, since time.Time, limit int) ([]model.BackupTask, error)
+	Summary(ctx context.Context, now time.Time) ([]model.BackupDay, error)
 	PruneHistory(ctx context.Context, keepDays int, keepSuccessPerDevice int, keepFailedPerDevice int) (int64, error)
 	FinalizeStaleTasks(ctx context.Context) (int64, error)
 }
@@ -98,10 +102,12 @@ type AuditLogRepository interface {
 // DeviceSFTPAccountRepository persists the per-device credentials used by the
 // inbound SFTP server. Only bcrypt hashes are ever stored.
 type DeviceSFTPAccountRepository interface {
+	MarkUsed(ctx context.Context, id uint, at time.Time) error
 	Create(ctx context.Context, account *model.DeviceSFTPAccount) error
 	FindByUsername(ctx context.Context, username string) (*model.DeviceSFTPAccount, error)
 	FindByDeviceID(ctx context.Context, deviceID uint) (*model.DeviceSFTPAccount, error)
-	Update(ctx context.Context, account *model.DeviceSFTPAccount) error
+	SetStatus(ctx context.Context, id uint, status string) error
+	ResetPassword(ctx context.Context, id uint, hash string) error
 	Revoke(ctx context.Context, deviceID uint) error
 	ListByDeviceID(ctx context.Context, deviceID uint) ([]model.DeviceSFTPAccount, error)
 }
@@ -109,6 +115,10 @@ type DeviceSFTPAccountRepository interface {
 // SFTPUploadRepository persists inbound upload records and their two-stage
 // reception/archiving state.
 type SFTPUploadRepository interface {
+	CreateWithTask(ctx context.Context, upload *model.SFTPUpload, task *model.BackupTask) error
+	ArchiveOrder(ctx context.Context, upload *model.SFTPUpload, now time.Time) (blocked, superseded bool, err error)
+	SkipSuperseded(ctx context.Context, upload *model.SFTPUpload, reason string) error
+	ListDue(ctx context.Context, now time.Time, limit int) ([]model.SFTPUpload, error)
 	Create(ctx context.Context, upload *model.SFTPUpload) error
 	FindByID(ctx context.Context, id uint) (*model.SFTPUpload, error)
 	ListByDevice(ctx context.Context, deviceID uint, offset, limit int) ([]model.SFTPUpload, int64, error)

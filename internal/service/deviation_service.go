@@ -5,17 +5,34 @@ import (
 	"context"
 	"encoding/csv"
 	"fmt"
+	"time"
 
 	"github.com/netconfighub/netconfighub/internal/model"
 	"github.com/netconfighub/netconfighub/internal/repository"
+	"github.com/netconfighub/netconfighub/internal/sanitizer"
 )
 
 type deviationServiceImpl struct {
+	san           *sanitizer.Sanitizer
 	deviationRepo repository.DeviationRepository
 }
 
-func NewDeviationService(deviationRepo repository.DeviationRepository) DeviationService {
-	return &deviationServiceImpl{deviationRepo: deviationRepo}
+func NewDeviationService(deviationRepo repository.DeviationRepository, mask ...*sanitizer.Sanitizer) DeviationService {
+	s := &deviationServiceImpl{deviationRepo: deviationRepo}
+	if len(mask) > 0 {
+		s.san = mask[0]
+	}
+	return s
+}
+
+func maskDeviations(san *sanitizer.Sanitizer, rows []model.Deviation) {
+	if san == nil {
+		return
+	}
+	for i := range rows {
+		rows[i].DiffContent = san.Sanitize(rows[i].DiffContent)
+		rows[i].Baseline.Content = san.Sanitize(rows[i].Baseline.Content)
+	}
 }
 
 func (s *deviationServiceImpl) Create(ctx context.Context, deviation *model.Deviation) error {
@@ -27,10 +44,18 @@ func (s *deviationServiceImpl) GetByID(ctx context.Context, id uint) (*model.Dev
 	if err != nil {
 		return nil, fmt.Errorf("偏差记录不存在")
 	}
-	return deviation, nil
+	rows := []model.Deviation{*deviation}
+	maskDeviations(s.san, rows)
+	return &rows[0], nil
 }
 
 func (s *deviationServiceImpl) List(ctx context.Context, baselineID *uint, deviceID *uint, offset, limit int) ([]model.Deviation, int64, error) {
+	rows, total, err := s.list(ctx, baselineID, deviceID, offset, limit)
+	maskDeviations(s.san, rows)
+	return rows, total, err
+}
+
+func (s *deviationServiceImpl) list(ctx context.Context, baselineID, deviceID *uint, offset, limit int) ([]model.Deviation, int64, error) {
 	if deviceID != nil && baselineID != nil {
 		return s.deviationRepo.FindByDeviceIDAndBaselineID(ctx, *deviceID, *baselineID, offset, limit)
 	}
@@ -41,7 +66,7 @@ func (s *deviationServiceImpl) List(ctx context.Context, baselineID *uint, devic
 }
 
 func (s *deviationServiceImpl) GetByDeviceID(ctx context.Context, deviceID uint) ([]model.Deviation, error) {
-	deviations, _, err := s.deviationRepo.FindByDeviceID(ctx, deviceID, 0, 1000)
+	deviations, _, err := s.List(ctx, nil, &deviceID, 0, 1000)
 	if err != nil {
 		return nil, err
 	}
@@ -49,38 +74,22 @@ func (s *deviationServiceImpl) GetByDeviceID(ctx context.Context, deviceID uint)
 }
 
 func (s *deviationServiceImpl) ExportDeviations(ctx context.Context, deviceID, baselineID *uint) ([]byte, error) {
-	deviations, _, err := s.deviationRepo.List(ctx, baselineID, 0, 10000)
-	if err != nil {
-		return nil, fmt.Errorf("查询偏差列表失败: %w", err)
-	}
-	if deviceID != nil {
-		filtered := make([]model.Deviation, 0)
-		for _, d := range deviations {
-			if d.BackupTask.DeviceID == *deviceID {
-				filtered = append(filtered, d)
-			}
-		}
-		deviations = filtered
-	}
 	var buf bytes.Buffer
 	writer := csv.NewWriter(&buf)
 	writer.Write([]string{"device_name", "baseline_scope", "diff_content", "detected_at"})
-	for _, d := range deviations {
-		deviceName := ""
-		if d.BackupTask.Device.ID != 0 {
-			deviceName = d.BackupTask.Device.Name
+	for offset := 0; ; {
+		deviations, total, err := s.List(ctx, baselineID, deviceID, offset, 500)
+		if err != nil {
+			return nil, fmt.Errorf("查询偏差列表失败: %w", err)
 		}
-		baselineScope := ""
-		if d.Baseline.ID != 0 {
-			baselineScope = string(d.Baseline.Scope)
+		for _, d := range deviations {
+			writer.Write([]string{d.BackupTask.Device.Name, string(d.Baseline.Scope), d.DiffContent, d.DetectedAt.Format(time.RFC3339Nano)})
 		}
-		writer.Write([]string{
-			deviceName,
-			baselineScope,
-			d.DiffContent,
-			d.DetectedAt.Format("2006-01-02 15:04:05"),
-		})
+		offset += len(deviations)
+		if len(deviations) == 0 || int64(offset) >= total {
+			break
+		}
 	}
 	writer.Flush()
-	return buf.Bytes(), nil
+	return buf.Bytes(), writer.Error()
 }

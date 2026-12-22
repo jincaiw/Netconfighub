@@ -2,8 +2,8 @@ package service
 
 import (
 	"context"
+	"crypto/rand"
 	"fmt"
-	"log"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
@@ -30,34 +30,25 @@ func (s *authServiceImpl) Login(ctx context.Context, username, password string) 
 	if err != nil {
 		return "", time.Time{}, err
 	}
-	return s.generateToken(admin)
+	return s.generateToken(admin, rand.Text())
 }
 
-func (s *authServiceImpl) Logout(ctx context.Context) error {
-	log.Println("用户登出")
-	return nil
+func (s *authServiceImpl) Logout(ctx context.Context, sessionID string, expiresAt int64) error {
+	// A concurrent refresh may have extended this login up to one lifetime.
+	until := max(expiresAt, time.Now().Add(s.jwtExpire).Unix())
+	return s.adminService.RevokeSession(ctx, sessionID, until)
 }
 
 func (s *authServiceImpl) RefreshToken(ctx context.Context, tokenString string) (string, time.Time, error) {
-	claims := &authclaim.Claims{}
-	// Use the standard parser so exp/iat/nbf are actually validated. The old
-	// parser skipped claim validation and allowed expired tokens to be exchanged.
-	parser := jwt.NewParser(jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()}))
-	token, err := parser.ParseWithClaims(tokenString, claims, func(t *jwt.Token) (interface{}, error) {
-		if _, ok := t.Method.(*jwt.SigningMethodHMAC); !ok {
-			return nil, fmt.Errorf("unexpected signing method: %v", t.Header["alg"])
-		}
-		return []byte(s.jwtSecret), nil
-	})
-	if err != nil || !token.Valid {
-		return "", time.Time{}, fmt.Errorf("无效或过期的 JWT Token")
-	}
-
-	admin, err := s.adminService.GetByID(ctx, claims.AdminID)
+	claims, err := authclaim.Parse(tokenString, s.jwtSecret)
 	if err != nil {
-		return "", time.Time{}, fmt.Errorf("用户不存在")
+		return "", time.Time{}, err
 	}
-	return s.generateToken(admin)
+	admin, err := s.adminService.GetByID(ctx, claims.AdminID)
+	if err != nil || admin.SessionVersion != claims.SessionVersion || !s.adminService.SessionValid(ctx, claims.AdminID, claims.Username, claims.SessionVersion, claims.ID) {
+		return "", time.Time{}, fmt.Errorf("登录已失效，请重新登录")
+	}
+	return s.generateToken(admin, claims.ID)
 }
 
 func (s *authServiceImpl) InitAdmin(ctx context.Context, username, password string) (*model.Admin, error) {
@@ -83,14 +74,17 @@ func (s *authServiceImpl) ChangePassword(ctx context.Context, adminID uint, oldP
 	return err
 }
 
-func (s *authServiceImpl) generateToken(admin *model.Admin) (string, time.Time, error) {
-	expiresAt := time.Now().Add(s.jwtExpire)
+func (s *authServiceImpl) generateToken(admin *model.Admin, sessionID string) (string, time.Time, error) {
+	now := time.Now().UTC().Truncate(time.Second)
+	expiresAt := now.Add(s.jwtExpire)
 	claims := &authclaim.Claims{
-		AdminID:  admin.ID,
-		Username: admin.Username,
+		SessionVersion: admin.SessionVersion,
+		AdminID:        admin.ID,
+		Username:       admin.Username,
 		RegisteredClaims: jwt.RegisteredClaims{
+			ID:        sessionID,
 			ExpiresAt: jwt.NewNumericDate(expiresAt),
-			IssuedAt:  jwt.NewNumericDate(time.Now()),
+			IssuedAt:  jwt.NewNumericDate(now),
 			Issuer:    "netconfighub",
 		},
 	}

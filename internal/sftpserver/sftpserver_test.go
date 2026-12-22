@@ -6,6 +6,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -415,5 +416,121 @@ func TestPasswordHashRoundTrip(t *testing.T) {
 	}
 	if err := bcrypt.CompareHashAndPassword(hash, []byte("secret-password")); err != nil {
 		t.Fatalf("哈希校验失败: %v", err)
+	}
+}
+
+func TestListenerStatusAndIdleDeadline(t *testing.T) {
+	cfg := testConfig(t)
+	cfg.IdleTimeout = "350ms"
+	server, _ := newTestServer(t, cfg, &recordingSink{})
+	if server.Status().Enabled {
+		t.Fatal("not started but reported listening")
+	}
+	if err := server.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer server.Stop(context.Background())
+	addr := server.Status().ListenAddr
+	if !server.Status().Enabled || addr == "" {
+		t.Fatal("listener unavailable")
+	}
+	busy := cfg
+	_, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	busy.Port, _ = strconv.Atoi(port)
+	conflict, _ := newTestServer(t, busy, &recordingSink{})
+	if err := conflict.Start(); err == nil || conflict.Status().Enabled {
+		t.Fatal("busy port reported listening")
+	}
+	begin := time.Now()
+	client := dialTest(t, addr, "device-1", "secret-password")
+	defer client.Close()
+	finished := make(chan error, 1)
+	go func() { finished <- client.Wait() }()
+	select {
+	case <-finished:
+		if time.Since(begin) < 300*time.Millisecond {
+			t.Fatal("closed too soon")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("idle connection still open")
+	}
+	if err := server.Stop(context.Background()); err != nil || server.Status().Enabled {
+		t.Fatal("incorrect state after stop", err)
+	}
+}
+
+func TestActiveConnectionCannotOutliveSession(t *testing.T) {
+	cfg := testConfig(t)
+	cfg.IdleTimeout = "420ms"
+	cfg.SessionTimeout = "900ms"
+	sink := &recordingSink{}
+	server, _ := newTestServer(t, cfg, sink)
+	addr, stop := startTestListener(t, server)
+	defer stop()
+	began := time.Now()
+	client := dialTest(t, addr, "device-1", "secret-password")
+	defer client.Close()
+	sc, err := sftp.NewClient(client)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sc.Close()
+	file, err := sc.Create("/upload/running-config.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for time.Since(began) < 2*time.Second {
+		if _, err = file.Write([]byte("hostname edge\n")); err != nil {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if err == nil || time.Since(began) < 800*time.Millisecond {
+		t.Fatalf("session duration %v err %v", time.Since(began), err)
+	}
+	stop()
+	if len(sink.uploads) != 0 {
+		t.Fatal("partial configuration recorded after timeout")
+	}
+}
+
+func TestWriteErrorCannotArchiveValidPrefix(t *testing.T) {
+	cfg := testConfig(t)
+	cfg.MaxFileSizeBytes = 16
+	sink := &recordingSink{}
+	ctx := uploadContext{deviceID: 1, accountID: 1, sink: sink}
+	file, err := newRestrictedFile(cfg, ctx, "over-size.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = file.WriteAt([]byte("hostname sw\n"), 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = file.WriteAt([]byte("interface xyz"), 12); err == nil {
+		t.Fatal("expected size limit")
+	}
+	if err = file.Close(); err == nil || len(sink.uploads) > 0 {
+		t.Fatal("accepted a truncated configuration")
+	}
+	handler := newUploadHandlers(cfg, ctx)
+	for i := 0; i < 2; i++ {
+		dst, err := handler.Filewrite(&sftp.Request{Filepath: "/upload/repeated.cfg"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for n := 0; n < 2; n++ {
+			if _, err := dst.WriteAt([]byte("hostname sw\n"), 0); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := dst.(*restrictedFile).Close(); err != nil {
+			t.Fatal(err)
+		}
+		if sink.uploads[i].Bytes != 12 {
+			t.Fatal("duplicate write counted twice")
+		}
 	}
 }

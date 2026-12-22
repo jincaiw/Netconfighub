@@ -2,10 +2,9 @@ package service
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
 	"log"
+	"strings"
 	"time"
 
 	"github.com/netconfighub/netconfighub/internal/apperr"
@@ -77,19 +76,15 @@ func (s *configIngestServiceImpl) Ingest(ctx context.Context, req IngestRequest)
 	}
 	device := req.Device
 
-	// 1) Write to the Git store synchronously. A duplicate content write is a
-	// no-op that returns an empty hash.
-	commitHash, err := s.gitStore.WriteConfig(string(device.Vendor), device.Name, req.Content)
+	if strings.TrimSpace(req.Content) == "" {
+		return nil, apperr.Wrap(apperr.ErrConfigEmpty, "配置内容为空")
+	}
+	vendor, name := device.ConfigLocation()
+	saved, err := s.gitStore.WriteSnapshot(vendor, name, req.Content)
 	if err != nil {
 		return nil, apperr.WrapCause(apperr.ErrGitCommit, err, "写入 Git 存储失败: %v", err)
 	}
-
-	// 2) Content hash. This is the SHA256 of the configuration text, not the Git
-	// commit hash, so identical content always maps to the same value.
-	sum := sha256.Sum256([]byte(req.Content))
-	configHash := hex.EncodeToString(sum[:])
-	changed := commitHash != ""
-
+	configHash, changed := saved.Hash, saved.Changed
 	now := time.Now()
 
 	// 3) Baseline comparison: device baseline first, group baseline as fallback.
@@ -110,7 +105,7 @@ func (s *configIngestServiceImpl) Ingest(ctx context.Context, req IngestRequest)
 
 	// 5) Backup task result.
 	if s.backupTaskRepo != nil && req.TaskID != 0 {
-		if err := s.markTaskSuccess(ctx, req.TaskID, configHash, now); err != nil {
+		if err := s.markTaskSuccess(ctx, req.TaskID, device, saved, now); err != nil {
 			return nil, err
 		}
 	}
@@ -135,13 +130,16 @@ func (s *configIngestServiceImpl) Ingest(ctx context.Context, req IngestRequest)
 	return &IngestResult{ConfigHash: configHash, Changed: changed}, nil
 }
 
-func (s *configIngestServiceImpl) markTaskSuccess(ctx context.Context, taskID uint, configHash string, finishedAt time.Time) error {
+func (s *configIngestServiceImpl) markTaskSuccess(ctx context.Context, taskID uint, device *model.Device, saved gitstore.Snapshot, finishedAt time.Time) error {
 	task, err := s.backupTaskRepo.FindByID(ctx, taskID)
 	if err != nil {
 		return fmt.Errorf("查询备份任务失败: %w", err)
 	}
 	task.Status = model.BackupStatusSuccess
-	task.ConfigHash = configHash
+	task.ConfigHash = saved.Hash
+	task.GitRevision = saved.Revision
+	task.ConfigVendor, task.ConfigDevice = device.ConfigLocation()
+	task.RetryAt = nil
 	task.FinishedAt = &finishedAt
 	task.FailureReason = ""
 	task.ErrorType = ""

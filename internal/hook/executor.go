@@ -103,31 +103,37 @@ func ExecuteExecHook(hook model.Hook, payload map[string]interface{}) {
 	log.Printf("Exec Hook 执行成功 [hookID=%d]", hook.ID)
 }
 
-func ExecuteGitPushHook(hook model.Hook, payload map[string]interface{}) {
+// ExecuteGitPushHook pushes the current configuration commit to the selected
+// remote branch. Never fall back to the server's working directory or a parent
+// checkout. go-git and the remote need not use the same initial branch name.
+func ExecuteGitPushHook(hook model.Hook, configDir string) error {
 	cfg, err := ParseConfig(hook.Config)
 	if err != nil {
-		log.Printf("解析 Git Push Hook 配置失败 [hookID=%d]: %v", hook.ID, err)
-		return
+		return err
 	}
-	remote := cfg.Remote
+	if override := strings.TrimSpace(os.Getenv("NCH_GIT_REPO_DIR")); override != "" {
+		configDir = override
+	}
+	if configDir == "" {
+		return fmt.Errorf("未指定配置仓库目录")
+	}
+	if _, err := os.Stat(filepath.Join(configDir, ".git")); err != nil {
+		return fmt.Errorf("无法打开配置仓库: %w", err)
+	}
+	remote := strings.TrimSpace(cfg.Remote)
 	if remote == "" {
 		remote = "origin"
 	}
-	branch := cfg.Branch
+	branch := strings.TrimPrefix(strings.TrimSpace(cfg.Branch), "refs/heads/")
 	if branch == "" {
 		branch = "main"
 	}
-	cmd := exec.Command("git", "push", remote, branch)
-	repoDir := os.Getenv("NCH_GIT_REPO_DIR")
-	if repoDir != "" {
-		cmd.Dir = repoDir
-	}
-	output, err := cmd.CombinedOutput()
-	if err != nil {
-		log.Printf("Git Push Hook 执行失败 [hookID=%d]: %v, output: %s", hook.ID, err, string(output))
-		return
-	}
-	log.Printf("Git Push Hook 执行成功 [hookID=%d]", hook.ID)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "git", "push", "--", remote, "HEAD:refs/heads/"+branch)
+	cmd.Dir = configDir
+	cmd.Env = append(cmd.Environ(), "GIT_TERMINAL_PROMPT=0")
+	return cmd.Run()
 }
 
 // lookupWebhookIP is replaceable in tests so DNS resolution (and therefore

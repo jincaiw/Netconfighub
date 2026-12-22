@@ -6,8 +6,7 @@ import (
 	"gorm.io/gorm"
 )
 
-// Device SFTP account status values. Revoking an account soft-deletes the row
-// and additionally marks it disabled.
+// Revoking an account removes it and frees both unique keys.
 const (
 	SFTPAccountStatusActive   = "active"
 	SFTPAccountStatusDisabled = "disabled"
@@ -17,9 +16,7 @@ const (
 // SFTP server. Only the bcrypt hash is stored: the plaintext password is
 // returned exactly once by the service layer and is never persisted or logged.
 type DeviceSFTPAccount struct {
-	ID uint `gorm:"primarykey" json:"id"`
-	// The unique indexes are scoped by deleted_at so that revoking an account
-	// (soft delete) frees the device and username for a new account.
+	ID           uint           `gorm:"primarykey" json:"id"`
 	DeviceID     uint           `gorm:"not null;uniqueIndex:idx_sftp_account_device_active,where:deleted_at IS NULL" json:"device_id"`
 	Username     string         `gorm:"size:64;not null;uniqueIndex:idx_sftp_account_username_active,where:deleted_at IS NULL" json:"username"`
 	PasswordHash string         `gorm:"size:255;not null" json:"-"`

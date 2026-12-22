@@ -2,7 +2,9 @@ package service
 
 import (
 	"context"
+	"fmt"
 	"os"
+	"strings"
 
 	"testing"
 
@@ -331,5 +333,105 @@ func TestIngestCreatesDeviationAndAlert(t *testing.T) {
 	}
 	if len(alerts) != 1 {
 		t.Fatalf("len(alerts) = %d, want 1", len(alerts))
+	}
+}
+
+func TestTaskConfigurationStaysPinnedAfterChangeRenameAndUnchangedBackup(t *testing.T) {
+	db := setupIngestTestDB(t)
+	store := newIngestTestStore(t)
+	svc := newIngestTestService(t, db, store)
+	ctx := context.Background()
+	d := createIngestTestDevice(t, db)
+	tasks := repository.NewBackupTaskRepository(db)
+	backup := NewBackupService(tasks, repository.NewDeviceRepository(db), store, nil)
+	var ids []uint
+	for i, value := range []string{"first", "first", "second"} {
+		task := createIngestTestTask(t, db, d.ID)
+		ids = append(ids, task.ID)
+		saved, err := svc.Ingest(ctx, IngestRequest{Device: d, Content: value, TaskID: task.ID, Source: IngestSourcePull})
+		if err != nil || saved.Changed != (i != 1) {
+			t.Fatalf("ingest %d: %v %#v", i, err, saved)
+		}
+	}
+	old, err := tasks.FindByID(ctx, ids[0])
+	if err != nil || old.GitRevision == "" {
+		t.Fatal("missing revision", err)
+	}
+	// Legacy rows only contain the SHA-256.
+	old.GitRevision = ""
+	if err = tasks.Update(ctx, old); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := backup.GetConfig(ctx, ids[0]); err != nil || got != "first" {
+		t.Fatalf("legacy %q %v", got, err)
+	}
+	old.ConfigHash = "invalid"
+	if err = tasks.Update(ctx, old); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := backup.GetConfig(ctx, ids[0]); err == nil {
+		t.Fatal("returned incorrect config")
+	}
+	if err = db.Model(d).Update("name", "renamed").Error; err != nil {
+		t.Fatal(err)
+	}
+	if got, err := backup.GetConfig(ctx, ids[1]); err != nil || got != "first" {
+		t.Fatalf("unchanged %q %v", got, err)
+	}
+	if got, err := backup.GetConfig(ctx, ids[2]); err != nil || got != "second" {
+		t.Fatalf("second %q %v", got, err)
+	}
+	if _, err = svc.Ingest(ctx, IngestRequest{Device: d, Content: "  \n"}); err == nil {
+		t.Fatal("empty content archived")
+	}
+}
+
+func TestDeviceHistorySurvivesRenameAndNameReuse(t *testing.T) {
+	db := setupIngestTestDB(t)
+	store := newIngestTestStore(t)
+	svc := newIngestTestService(t, db, store)
+	devices := repository.NewDeviceRepository(db)
+	tasks := repository.NewBackupTaskRepository(db)
+	ui := NewDeviceService(devices, repository.NewGroupRepository(db), tasks, store, nil, baseline.NewEngine(store), nil, ingestTestEncryptionKey)
+	ctx := context.Background()
+	device := createIngestTestDevice(t, db) // no storage metadata, as on upgrade
+	original := device.Name
+	write := func(d *model.Device, content string) {
+		t.Helper()
+		task := createIngestTestTask(t, db, d.ID)
+		if _, err := svc.Ingest(ctx, IngestRequest{Device: d, TaskID: task.ID, Content: content, Source: IngestSourcePull}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(device, "hostname old\n")
+	rename := *device
+	rename.Name = "new-name"
+	rename.Password = ""
+	renamed, err := ui.Update(ctx, device.ID, &rename)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := ui.GetDeviceConfig(ctx, renamed.ID); err != nil || got != "hostname old\n" {
+		t.Fatalf("after rename %q %v", got, err)
+	}
+	reused, err := ui.Create(ctx, &model.Device{Name: original, IP: "192.0.2.91", Vendor: model.VendorCisco, Model: model.DeviceModelIOS, Protocol: model.ConnProtocolSSH, Port: 22, Username: "test", Password: "example", Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if content, err := ui.GetDeviceConfig(ctx, reused.ID); err == nil || content != "" {
+		t.Fatal("new device inherited old content")
+	}
+	write(reused, "hostname unrelated\n")
+	write(renamed, "hostname recent\n")
+	versions, err := ui.GetDeviceVersions(ctx, renamed.ID, 10)
+	if err != nil || len(versions) != 2 {
+		t.Fatal(versions, err)
+	}
+	diff, err := ui.GetLatestDiff(ctx, fmt.Sprint(renamed.ID))
+	if err != nil || !strings.Contains(diff.DiffContent, "hostname old") || !strings.Contains(diff.DiffContent, "hostname recent") || strings.Contains(diff.DiffContent, "unrelated") {
+		t.Fatal(diff, err)
+	}
+	if got, err := ui.GetDeviceConfig(ctx, reused.ID); err != nil || got != "hostname unrelated\n" {
+		t.Fatalf("after name reuse %q %v", got, err)
 	}
 }

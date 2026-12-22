@@ -1,9 +1,9 @@
 package handler
 
 import (
-	"log"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 )
@@ -38,8 +38,9 @@ func (r *Router) login(c *gin.Context) {
 }
 
 func (r *Router) logout(c *gin.Context) {
-	if err := r.authService.Logout(c.Request.Context()); err != nil {
-		log.Printf("登出处理失败: %v", err)
+	if err := r.authService.Logout(c.Request.Context(), c.GetString("session_id"), c.GetInt64("session_exp")); err != nil {
+		DatabaseError(c, err, "退出会话失败")
+		return
 	}
 	Success(c, nil)
 }
@@ -64,13 +65,11 @@ func (r *Router) refreshToken(c *gin.Context) {
 }
 
 func extractBearerToken(authHeader string) string {
-	parts := []byte(authHeader)
-	for i, b := range parts {
-		if b == ' ' {
-			return string(parts[i+1:])
-		}
+	scheme, token, ok := strings.Cut(authHeader, " ")
+	if !ok || !strings.EqualFold(scheme, "Bearer") {
+		return ""
 	}
-	return authHeader
+	return token
 }
 
 type createAdminRequest struct {
@@ -96,7 +95,7 @@ func (r *Router) listAdmins(c *gin.Context) {
 
 	admins, total, err := r.adminService.List(c.Request.Context(), offset, pageSize)
 	if err != nil {
-		DatabaseError(c, "查询管理员列表失败")
+		DatabaseError(c, err, "查询管理员列表失败")
 		return
 	}
 	PageResult(c, admins, total, page, pageSize)
@@ -111,7 +110,7 @@ func (r *Router) createAdmin(c *gin.Context) {
 
 	admin, err := r.adminService.Create(c.Request.Context(), req.Username, req.Password)
 	if err != nil {
-		DatabaseError(c, "创建管理员失败")
+		DatabaseError(c, err, "创建管理员失败")
 		return
 	}
 
@@ -155,7 +154,7 @@ func (r *Router) updateAdmin(c *gin.Context) {
 
 	admin, err := r.adminService.Update(c.Request.Context(), uint(id), req.Username, password)
 	if err != nil {
-		DatabaseError(c, "更新管理员失败")
+		DatabaseError(c, err, "更新管理员失败")
 		return
 	}
 
@@ -171,8 +170,12 @@ func (r *Router) deleteAdmin(c *gin.Context) {
 		return
 	}
 
+	if uint(id) == c.GetUint("admin_id") {
+		BadRequest(c, "不能删除当前登录的管理员")
+		return
+	}
 	if err := r.adminService.Delete(c.Request.Context(), uint(id)); err != nil {
-		DatabaseError(c, "删除管理员失败")
+		DatabaseError(c, err, "删除管理员失败")
 		return
 	}
 

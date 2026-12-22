@@ -10,9 +10,13 @@ import (
 // Sentinel errors. They are compared with errors.Is; their text is intentionally
 // not part of any HTTP response or user-facing message.
 var (
+	ErrCredentialDecrypt = errors.New("unable to decrypt device credentials")
+	ErrSSHHostKey        = errors.New("SSH host key verification failed")
+	ErrConnectFailed     = errors.New("connection failed")
 	ErrConnectTimeout    = errors.New("connect timeout")
 	ErrAuthFailed        = errors.New("authentication failed")
 	ErrPromptTimeout     = errors.New("prompt timeout")
+	ErrCommandRejected   = errors.New("device command rejected")
 	ErrCommandTimeout    = errors.New("command timeout")
 	ErrModelNotFound     = errors.New("device model not found")
 	ErrGitCommit         = errors.New("git commit failed")

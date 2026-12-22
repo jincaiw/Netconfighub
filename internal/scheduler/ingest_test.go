@@ -249,6 +249,7 @@ func TestHandleTimeoutUpdatesDeviceWithoutReEncrypting(t *testing.T) {
 	}
 	device.Password = plain
 
+	task.RetryCount = task.MaxRetries - 1 // last permitted attempt
 	s.handleTimeout(ctx, task, device)
 
 	reloaded, err := s.deviceRepo.FindByID(ctx, device.ID)

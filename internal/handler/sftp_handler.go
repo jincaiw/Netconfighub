@@ -19,6 +19,7 @@ type SFTPStatusProvider interface {
 
 // SFTPStatus is the externally visible SFTP server state.
 type SFTPStatus struct {
+	Configured  bool   `json:"configured"`
 	Enabled     bool   `json:"enabled"`
 	ListenAddr  string `json:"listen_addr"`
 	Fingerprint string `json:"fingerprint"`
@@ -152,7 +153,7 @@ func (r *Router) listSFTPUploads(c *gin.Context) {
 	page, pageSize := parsePagination(c)
 	uploads, total, err := r.sftpUploadService.ListByDevice(c.Request.Context(), deviceID, (page-1)*pageSize, pageSize)
 	if err != nil {
-		DatabaseError(c, "查询上传记录失败")
+		DatabaseError(c, err, "查询上传记录失败")
 		return
 	}
 	PageResult(c, uploads, total, page, pageSize)

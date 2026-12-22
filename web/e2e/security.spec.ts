@@ -32,7 +32,7 @@ test.describe('安全功能', () => {
     expect(headers['content-security-policy']).toContain("default-src 'self'")
   })
 
-  test('默认 admin/admin 登录失败（未注入口令的新实例）', async ({ request }) => {
+  test('自定义初始口令后拒绝 admin/admin 登录', async ({ request }) => {
     const response = await request.post(`${API}/auth/login`, {
       data: { username: 'admin', password: 'admin' },
     })
@@ -59,11 +59,11 @@ test.describe('安全功能', () => {
     expect(response.status()).toBe(401)
   })
 
-  test('API Token认证', async ({ request }) => {
+  test('管理员会话可以访问设备清单', async ({ request }) => {
     const token = await getAuthToken()
     const response = await request.get('http://127.0.0.1:18080/api/v1/devices', {
       headers: {
-        'Authorization': `Bearer ${token}`,
+        Authorization: `Bearer ${token}`,
       },
     })
     expect(response.ok()).toBeTruthy()
@@ -73,12 +73,12 @@ test.describe('安全功能', () => {
     const token = await getAuthToken()
     const createRes = await request.post('http://127.0.0.1:18080/api/v1/devices', {
       headers: {
-        'Authorization': `Bearer ${token}`,
+        Authorization: `Bearer ${token}`,
         'Content-Type': 'application/json',
       },
       data: {
         name: 'security-test-device',
-        ip_address: '10.0.0.99',
+        ip_address: '192.0.2.99',
         vendor: 'cisco',
         model: 'c2960',
         conn_protocol: 'ssh',
@@ -92,19 +92,38 @@ test.describe('安全功能', () => {
     expect(body.data.password).toBeUndefined()
 
     await request.delete(`http://127.0.0.1:18080/api/v1/devices/${body.data.id}`, {
-      headers: { 'Authorization': `Bearer ${token}` },
+      headers: { Authorization: `Bearer ${token}` },
     })
   })
 
   test('设备导出不含密码', async ({ request }) => {
-    const token = await getAuthToken()
-    const response = await request.get('http://127.0.0.1:18080/api/v1/devices/export', {
-      headers: {
-        'Authorization': `Bearer ${token}`,
+    const headers = { Authorization: 'Bearer ' + (await getAuthToken()) }
+    const created = await request.post(API + '/devices', {
+      headers,
+      data: {
+        name: 'export-credential-test',
+        ip: '192.0.2.98',
+        vendor: 'cisco',
+        model: 'ios',
+        protocol: 'ssh',
+        port: 22,
+        username: 'test',
+        password: 'export-test-secret',
+        enable_password: 'export-enable-secret',
+        enabled: false,
       },
     })
-    expect(response.ok()).toBeTruthy()
-    const text = await response.text()
-    expect(text).not.toContain('secret123')
+    expect(created.ok()).toBeTruthy()
+    const { id } = (await created.json()).data
+    try {
+      const response = await request.get(API + '/devices/export', { headers })
+      expect(response.ok()).toBeTruthy()
+      const text = await response.text()
+      expect(text).toContain('export-credential-test')
+      expect(text).not.toContain('export-test-secret')
+      expect(text).not.toContain('export-enable-secret')
+    } finally {
+      expect((await request.delete(API + '/devices/' + id, { headers })).ok()).toBe(true)
+    }
   })
 })

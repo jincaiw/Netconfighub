@@ -21,24 +21,28 @@ func (r *Router) listDeviations(c *gin.Context) {
 	var baselineID *uint
 	if bid := c.Query("baseline_id"); bid != "" {
 		v, err := strconv.ParseUint(bid, 10, 64)
-		if err == nil {
-			id := uint(v)
-			baselineID = &id
+		if err != nil || v == 0 {
+			BadRequest(c, "无效的筛选 ID")
+			return
 		}
+		id := uint(v)
+		baselineID = &id
 	}
 
 	var deviceID *uint
 	if did := c.Query("device_id"); did != "" {
 		v, err := strconv.ParseUint(did, 10, 64)
-		if err == nil {
-			id := uint(v)
-			deviceID = &id
+		if err != nil || v == 0 {
+			BadRequest(c, "无效的筛选 ID")
+			return
 		}
+		id := uint(v)
+		deviceID = &id
 	}
 
 	deviations, total, err := r.deviationService.List(c.Request.Context(), baselineID, deviceID, offset, pageSize)
 	if err != nil {
-		DatabaseError(c, "查询偏差列表失败")
+		DatabaseError(c, err, "查询偏差列表失败")
 		return
 	}
 	PageResult(c, deviations, total, page, pageSize)
@@ -63,24 +67,28 @@ func (r *Router) exportDeviations(c *gin.Context) {
 	var deviceID *uint
 	if did := c.Query("device_id"); did != "" {
 		v, err := strconv.ParseUint(did, 10, 64)
-		if err == nil {
-			id := uint(v)
-			deviceID = &id
+		if err != nil || v == 0 {
+			BadRequest(c, "无效的筛选 ID")
+			return
 		}
+		id := uint(v)
+		deviceID = &id
 	}
 
 	var baselineID *uint
 	if bid := c.Query("baseline_id"); bid != "" {
 		v, err := strconv.ParseUint(bid, 10, 64)
-		if err == nil {
-			id := uint(v)
-			baselineID = &id
+		if err != nil || v == 0 {
+			BadRequest(c, "无效的筛选 ID")
+			return
 		}
+		id := uint(v)
+		baselineID = &id
 	}
 
 	data, err := r.deviationService.ExportDeviations(c.Request.Context(), deviceID, baselineID)
 	if err != nil {
-		DatabaseError(c, "导出偏差报告失败")
+		DatabaseError(c, err, "导出偏差报告失败")
 		return
 	}
 	c.Header("Content-Type", "text/csv")

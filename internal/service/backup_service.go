@@ -2,6 +2,8 @@ package service
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"time"
 
@@ -88,15 +90,26 @@ func (s *backupServiceImpl) GetConfig(ctx context.Context, taskID uint) (string,
 	if task.Status != model.BackupStatusSuccess {
 		return "", fmt.Errorf("备份任务未成功完成")
 	}
-	device, err := s.deviceRepo.FindByID(ctx, task.DeviceID)
-	if err != nil {
-		return "", fmt.Errorf("设备不存在")
-	}
 	if s.gitStore == nil {
 		return "", fmt.Errorf("Git 存储未初始化")
 	}
-	vendor := string(device.Vendor)
-	content, err := s.gitStore.ReadLatestConfig(vendor, device.Name)
+	var content string
+	if task.GitRevision != "" {
+		content, err = s.gitStore.ReadConfigAtRevision(task.ConfigVendor, task.ConfigDevice, task.GitRevision)
+		if err == nil {
+			digest := sha256.Sum256([]byte(content))
+			if hex.EncodeToString(digest[:]) != task.ConfigHash {
+				return "", fmt.Errorf("备份内容与任务记录不一致")
+			}
+		}
+	} else {
+		device, lookupErr := s.deviceRepo.FindByID(ctx, task.DeviceID)
+		if lookupErr != nil {
+			return "", fmt.Errorf("设备不存在")
+		}
+		vendor, name := device.ConfigLocation()
+		content, err = s.gitStore.ReadByContentHash(vendor, name, task.ConfigHash)
+	}
 	if err != nil {
 		return "", fmt.Errorf("读取配置内容失败: %w", err)
 	}
@@ -104,4 +117,8 @@ func (s *backupServiceImpl) GetConfig(ctx context.Context, taskID uint) (string,
 		content = s.sanitizer.Sanitize(content)
 	}
 	return content, nil
+}
+
+func (s *backupServiceImpl) Summary(ctx context.Context, now time.Time) ([]model.BackupDay, error) {
+	return s.backupTaskRepo.Summary(ctx, now)
 }

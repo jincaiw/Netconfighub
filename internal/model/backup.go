@@ -32,15 +32,26 @@ type BackupTask struct {
 	Status        BackupStatus `gorm:"size:32;not null;default:pending" json:"status"`
 	Source        string       `gorm:"size:16;default:pull" json:"source"`
 	StartedAt     *time.Time   `json:"started_at"`
-	FinishedAt    *time.Time   `json:"finished_at"`
+	RetryAt       *time.Time   `gorm:"index" json:"retry_at,omitempty"`
+	FinishedAt    *time.Time   `gorm:"index" json:"finished_at"`
 	FailureReason string       `gorm:"size:512" json:"failure_reason"`
 	ErrorType     string       `gorm:"size:64" json:"error_type"`
 	RetryCount    int          `gorm:"default:0" json:"retry_count"`
 	MaxRetries    int          `gorm:"default:3" json:"max_retries"`
+	GitRevision   string       `gorm:"size:40" json:"git_revision,omitempty"`
+	ConfigVendor  string       `gorm:"size:32" json:"-"`
+	ConfigDevice  string       `gorm:"size:128" json:"-"`
 	ConfigHash    string       `gorm:"size:64" json:"config_hash"`
 	CreatedAt     time.Time    `gorm:"index" json:"created_at"`
 }
 
 func (BackupTask) TableName() string {
 	return "backup_tasks"
+}
+
+// BackupDay is a calendar-day aggregate for the operator's time zone.
+type BackupDay struct {
+	Date    string `json:"date"`
+	Success int    `json:"success"`
+	Failed  int    `json:"failed"`
 }

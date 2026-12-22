@@ -47,6 +47,9 @@ func (s *alertServiceImpl) CountUnread(ctx context.Context) (int64, error) {
 }
 
 func (s *alertServiceImpl) MarkAsRead(ctx context.Context, id uint) error {
+	if _, err := s.alertRepo.FindByID(ctx, id); err != nil {
+		return fmt.Errorf("告警不存在")
+	}
 	return s.alertRepo.MarkAsRead(ctx, id)
 }
 

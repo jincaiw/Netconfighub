@@ -386,3 +386,169 @@ func hashOf(content string) string {
 	sum := sha256.Sum256([]byte(content))
 	return hex.EncodeToString(sum[:])
 }
+
+// Interpose a single transient Git failure, then call the real ingest path.
+type flakyArchive struct {
+	ConfigIngestService
+	attempts int
+}
+
+func (f *flakyArchive) Ingest(ctx context.Context, req IngestRequest) (*IngestResult, error) {
+	f.attempts++
+	if f.attempts == 1 {
+		return nil, fmt.Errorf("Git unavailable")
+	}
+	return f.ConfigIngestService.Ingest(ctx, req)
+}
+
+func TestSFTPArchiveRetryDeadlineAndTimestamps(t *testing.T) {
+	f := newUploadFixture(t)
+	svc := f.svc.(*sftpUploadServiceImpl)
+	svc.retryDelay = 250 * time.Millisecond
+	retry := &flakyArchive{ConfigIngestService: svc.ingest}
+	svc.ingest = retry
+	ctx := context.Background()
+	data := "hostname retry-test\n"
+	path := f.writeStagingFile(t, "retry.txt", data)
+	received := time.Now()
+	upload, err := svc.RecordReceived(ctx, ReceivedFile{DeviceID: f.device.ID, StagingPath: path, ReceivedAt: received, Hash: hashOf(data)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc.archive(ctx, upload.ID)
+	task, err := svc.backupTaskRepo.FindByID(ctx, *upload.BackupTaskID)
+	if err != nil || task.StartedAt == nil || task.FinishedAt != nil || task.RetryAt == nil || task.RetryAt.Before(received.Add(svc.retryDelay)) || task.Status != model.BackupStatusRetrying {
+		t.Fatalf("retry deadline %v %#v", err, task)
+	}
+	if err := svc.Retry(ctx, upload.ID); err == nil {
+		t.Fatal("manual retry bypassed deadline")
+	}
+	svc.archive(ctx, upload.ID)
+	if retry.attempts != 1 {
+		t.Fatal("archive retried too soon")
+	}
+	if n, err := svc.RecoverPending(ctx); n != 0 || err != nil {
+		t.Fatal(n, err)
+	}
+	if jobs, err := svc.backupTaskRepo.FindRetryableTasks(ctx, 10); err != nil || len(jobs) > 0 {
+		t.Fatal("pull scheduler received SFTP retry")
+	}
+	stop := f.runWorkers(t)
+	defer stop()
+	deadline := time.Now().Add(4 * time.Second)
+	for time.Now().Before(deadline) {
+		u, err := svc.GetByID(ctx, upload.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if u.IsArchived() {
+			done, err := svc.backupTaskRepo.FindByID(ctx, *u.BackupTaskID)
+			if err != nil || done.Status != model.BackupStatusSuccess || done.RetryAt != nil || done.StartedAt == nil || done.FinishedAt == nil || done.StartedAt.Before(*task.RetryAt) || done.FinishedAt.Before(*done.StartedAt) || u.ArchivedAt.Before(*done.FinishedAt) {
+				t.Fatalf("invalid completion %#v %v", done, err)
+			}
+			if err := svc.Retry(ctx, u.ID); err == nil {
+				t.Fatal("archived upload retried")
+			}
+			return
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	t.Fatal("recovery scan did not retry transient failure")
+}
+
+func TestSFTPManualRetryFailedContent(t *testing.T) {
+	f := newUploadFixture(t)
+	svc := f.svc.(*sftpUploadServiceImpl)
+	ctx := context.Background()
+	data := "hostname valid"
+	path := f.writeStagingFile(t, "manual.txt", "corrupt")
+	u, err := svc.RecordReceived(ctx, ReceivedFile{DeviceID: f.device.ID, StagingPath: path, Hash: hashOf(data)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc.archive(ctx, u.ID)
+	task, err := svc.backupTaskRepo.FindByID(ctx, *u.BackupTaskID)
+	if err != nil || task.FinishedAt == nil || task.StartedAt == nil || task.FinishedAt.Before(*task.StartedAt) || task.Status != model.BackupStatusFailed {
+		t.Fatalf("failure not finalized %v %#v", err, task)
+	}
+	if err = os.WriteFile(path, []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err = svc.Retry(ctx, u.ID); err != nil {
+		t.Fatal(err)
+	}
+	svc.archive(ctx, u.ID)
+	result, err := svc.GetByID(ctx, u.ID)
+	if err != nil || !result.IsArchived() || result.ArchivedAt == nil || result.RetryCount != 1 {
+		t.Fatalf("recovery %#v %v", result, err)
+	}
+}
+
+func TestSFTPDelayedRetryCannotRollBackNewerArchive(t *testing.T) {
+	f := newUploadFixture(t)
+	svc := f.svc.(*sftpUploadServiceImpl)
+	ctx := context.Background()
+	put := func(name string) *model.SFTPUpload {
+		t.Helper()
+		data := "hostname " + name
+		upload, err := svc.RecordReceived(ctx, ReceivedFile{DeviceID: f.device.ID, StagingPath: f.writeStagingFile(t, name, data), Hash: hashOf(data)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return upload
+	}
+	first := put("first")
+	flaky := &flakyArchive{ConfigIngestService: svc.ingest}
+	svc.ingest = flaky
+	svc.archive(ctx, first.ID)
+	second := put("second")
+	svc.archive(ctx, second.ID)
+	newer, err := svc.GetByID(ctx, second.ID)
+	if err != nil || !newer.IsArchived() {
+		t.Fatal("new upload blocked behind delayed retry", err)
+	}
+	if err := f.db.Model(&model.SFTPUpload{}).Where("id = ?", first.ID).Update("retry_at", time.Now().Add(-time.Second).UTC()).Error; err != nil {
+		t.Fatal(err)
+	}
+	svc.archive(ctx, first.ID)
+	got, err := f.store.ReadLatestConfig(string(f.device.Vendor), f.device.Name)
+	if err != nil || got != "hostname second" {
+		t.Fatal("old upload replaced the newer configuration", got, err)
+	}
+	skipped, err := svc.GetByID(ctx, first.ID)
+	if err != nil || skipped.CanRetry() || skipped.Stage != model.SFTPUploadStageRejected || skipped.RetryAt != nil {
+		t.Fatal("retry not finalized", skipped, err)
+	}
+	task, err := svc.backupTaskRepo.FindByID(ctx, *first.BackupTaskID)
+	if err != nil || task.Status != model.BackupStatusSkipped || task.FinishedAt == nil || task.RetryAt != nil {
+		t.Fatal("incorrect task", task, err)
+	}
+	if _, err := os.Stat(first.StoredPath); err != nil {
+		t.Fatal("older staging file must be retained for review", err)
+	}
+}
+
+func TestSFTPRecoveryProcessesSameDeviceInOrder(t *testing.T) {
+	f := newUploadFixture(t)
+	svc := f.svc.(*sftpUploadServiceImpl)
+	ctx := context.Background()
+	one, err := svc.RecordReceived(ctx, ReceivedFile{DeviceID: f.device.ID, StagingPath: f.writeStagingFile(t, "one", "hostname one")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	two, err := svc.RecordReceived(ctx, ReceivedFile{DeviceID: f.device.ID, StagingPath: f.writeStagingFile(t, "two", "hostname two")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc.archive(ctx, two.ID)
+	svc.archive(ctx, one.ID)
+	svc.archive(ctx, two.ID)
+	commits, err := f.store.ConfigHistory(string(f.device.Vendor), f.device.Name, 5)
+	if err != nil || len(commits) != 2 {
+		t.Fatal("missing versions", err)
+	}
+	got, err := f.store.ReadLatestConfig(string(f.device.Vendor), f.device.Name)
+	if err != nil || got != "hostname two" {
+		t.Fatal("unexpected latest", got, err)
+	}
+}

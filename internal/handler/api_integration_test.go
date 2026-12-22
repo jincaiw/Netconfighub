@@ -2,6 +2,7 @@ package handler
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -25,7 +26,7 @@ func setupIntegrationDB(t *testing.T) *gorm.DB {
 		t.Fatalf("连接测试数据库失败: %v", err)
 	}
 	if err := db.AutoMigrate(
-		&model.Admin{},
+		&model.Admin{}, &model.RevokedSession{},
 		&model.APIToken{},
 		&model.Group{},
 		&model.Device{},
@@ -58,7 +59,7 @@ func setupIntegrationRouter(db *gorm.DB) *gin.Engine {
 	deviceSvc := service.NewDeviceService(deviceRepo, groupRepo, backupTaskRepo, nil, deviationRepo, nil, nil, "test-encryption-key-32bytes!!")
 	groupSvc := service.NewGroupService(groupRepo, deviceRepo, backupTaskRepo)
 	backupSvc := service.NewBackupService(backupTaskRepo, deviceRepo, nil, nil)
-	baselineSvc := service.NewBaselineService(baselineRepo, deviceRepo, deviationRepo)
+	baselineSvc := service.NewBaselineService(baselineRepo, deviceRepo, deviationRepo, groupRepo)
 	deviationSvc := service.NewDeviationService(deviationRepo)
 	alertSvc := service.NewAlertService(alertRepo)
 
@@ -448,12 +449,11 @@ func TestListFailedDevices(t *testing.T) {
 	deviceID := uint(createResp["data"].(map[string]interface{})["id"].(float64))
 
 	deviceRepo := repository.NewDeviceRepository(db)
-	device, _ := deviceRepo.FindByID(nil, deviceID)
-	device.LastBackupStatus = "failed"
-	device.LastFailureReason = "SSH connection timeout"
-	device.RetryCount = 3
-	device.Group = nil
-	deviceRepo.Update(nil, device)
+	if err := deviceRepo.UpdateBackupState(context.Background(), deviceID, repository.BackupStateUpdate{
+		Status: "failed", FailureReason: "SSH connection timeout", RetryCount: 3,
+	}); err != nil {
+		t.Fatal(err)
+	}
 
 	req = httptest.NewRequest(http.MethodGet, "/api/v1/failed-devices", nil)
 	req.Header.Set("Authorization", "Bearer "+token)

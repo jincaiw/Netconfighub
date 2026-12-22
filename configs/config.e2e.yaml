@@ -50,7 +50,7 @@ git:
 scheduler:
   default_interval: "1h"
   worker_pool_size: 2
-  max_retries: 1
+  max_retries: 2
   retry_delay: "1s"
   task_timeout: "10s"
 
